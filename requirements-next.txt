@@ -1,0 +1,3 @@
+Pillow>=10
+tzdata
+gtfs-realtime-bindings>=1.0

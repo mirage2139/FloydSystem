@@ -6,7 +6,7 @@ import unittest
 from datetime import timezone
 from pathlib import Path
 from unittest.mock import patch
-from floyd_next.passenger_board import board_data, render_board, mode_label
+from floyd_next.passenger_board import board_data, render_board, mode_label, append_route_catalog
 from floyd_next.passenger import SignPlayer, weather
 from floyd_next.state import update_state
 
@@ -43,6 +43,22 @@ class PassengerScreenTest(unittest.TestCase):
         self.assertEqual(mode_label("train"),"Поезд")
         self.assertEqual(mode_label("ferry"),"Паром")
         self.assertEqual(view(state,NOW+121)["modes"],[])
+    def test_grouped_roster_uses_fresh_rows_without_deduplicating_across_modes(self):
+        state=sample()
+        state["arrivals"][0]["mode"]="bus"
+        state["arrivals"][1]["mode"]="tram"
+        for i in range(5):
+            state["arrivals"].append({**state["arrivals"][0], "trip_id":str(i),
+                "route":str(i) if i else "12","mode":"bus","arrival_at":NOW+100+i})
+        data=view(state)
+        self.assertIn("12",data["route_groups"]["Автобус"])
+        self.assertIn("12",data["route_groups"]["Трамвай"])
+        self.assertEqual(len(data["route_groups"]["Автобус"]),6)
+        self.assertEqual(view(state,NOW+121)["route_groups"],{})
+        if importlib.util.find_spec("PIL"):
+            img=render_board(data)
+            self.assertEqual(append_route_catalog(img,data).size,(1440,887))
+
     def test_no_stale_countdowns(self):
         for state,now in [(sample(),NOW+121),(dict(sample(), status="stale"),NOW),
                           (dict(sample(), observed_at=NOW+16),NOW)]:

@@ -10,6 +10,9 @@ def fetch_configured(config: dict, now: int) -> dict:
     if isinstance(config, dict) and isinstance(config.get("provider"), str) and config["provider"].startswith("gtfsrt:"):
         from .operator_gtfs import fetch_snapshot
         return fetch_snapshot(config, now)
+    if isinstance(config, dict) and isinstance(config.get("provider"), str) and config["provider"].startswith("gtfsschedule:"):
+        from .gtfs_schedule import fetch_snapshot
+        return fetch_snapshot(config, now)
     raise ValueError("provider not enabled; see verified coverage")
 
 def coverage(country: str | None = None) -> list[dict]:

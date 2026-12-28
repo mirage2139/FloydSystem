@@ -73,7 +73,7 @@ def _label(draw, box, value, size, color=INK, bold=False, align="left", wrap=Fal
 def board_data(state, stop_id, now, zone, *, stop_name=None, stale_after=120):
     """Use a validated checkpoint from read_state; never count down a stale/scheduled trip."""
     name = stop_name or f"Остановка {stop_id}"
-    info = {"name":name, "status":"unavailable", "rows":[], "modes":[], "credit":"",
+    info = {"name":name, "status":"unavailable", "rows":[], "modes":[], "route_groups":{}, "credit":"",
             "time":datetime.fromtimestamp(now,zone).strftime("%H:%M")}
     if not state or state.get("stop_id") != stop_id:
         return info
@@ -93,12 +93,53 @@ def board_data(state, stop_id, now, zone, *, stop_name=None, stale_after=120):
         realtime=row["realtime"]
         if realtime:
             value = "<1" if delta < 60 else str(math.ceil(delta/60))
+            note="мин"
         else:
             value = datetime.fromtimestamp(row["arrival_at"],zone).strftime("%H:%M")
-        info["rows"].append((row["route"],row["destination"],value,
-                             "мин" if realtime else "по расписанию",realtime))
-        info["modes"].append(mode_label(row.get("mode", "unknown")))
+            if row.get("schedule_approximate") is True:
+                value="≈"+value
+            note="по расписанию"
+        info["rows"].append((row["route"],row["destination"],value,note,realtime))
+        kind=mode_label(row.get("mode","unknown"))
+        info["modes"].append(kind)
+        group=info["route_groups"].setdefault(kind,[])
+        if row["route"] not in group:
+            group.append(row["route"])
     return info
+
+
+def append_route_catalog(image, data, portrait=False):
+    """The historical grouped route list, separate from the four earliest ETAs.
+
+    Only routes present in this fresh local source snapshot count. Never call
+    it the complete station roster unless such a catalog has been received.
+    """
+    from PIL import Image, ImageDraw
+    groups=data.get("route_groups",{})
+    routes=sum(len(v) for v in groups.values())
+    if routes<=4:
+        return image  # The existing list already covers these route numbers.
+    w,h=image.size
+    margin=36 if portrait else 44
+    cut=h-78
+    extra=102 if portrait else 77
+    result=Image.new("RGB",(w,h+extra),BG)
+    result.paste(image.crop((0,0,w,cut)),(0,0))
+    result.paste(image.crop((0,cut,w,h)),(0,cut+extra))
+    d=ImageDraw.Draw(result)
+    heading="Маршруты в расписании" if not any(row[4] for row in data["rows"]) else "Маршруты в полученных данных"
+    _label(d,(margin,cut+1,w-margin,cut+31),heading,22,INK,True)
+    items=[]
+    for kind in MODE_LABELS.values():
+        members=groups.get(kind,[])
+        if not members:
+            continue
+        label="Тип не указан" if kind==MODE_LABELS["unknown"] else kind
+        shown=members[:12]
+        suffix=f" +{len(members)-len(shown)}" if len(members)>len(shown) else ""
+        items.append(f"{label}: {', '.join(shown)}{suffix}")
+    _label(d,(margin,cut+34,w-margin,cut+extra-9),"  ·  ".join(items),20,SOFT,wrap=True)
+    return result
 
 
 def _stop_sign(d,x,y):
@@ -139,7 +180,8 @@ def render_board(data, *, portrait=False, clip_frame=None, caption="", temperatu
         _label(d,(W-190,94,W-margin,120),temperature,18,SOFT,False,"right")
     d.line((margin,140,W-margin,140),fill=RULE,width=2)
     left=margin; end=W-margin if portrait else 909
-    _label(d,(left,152,end-210,204),"Ближайшие прибытия",32,INK,True)
+    schedule_only=bool(data["rows"]) and not any(row[4] for row in data["rows"])
+    _label(d,(left,152,end-210,204),"Прибытия по расписанию" if schedule_only else "Ближайшие прибытия",32,INK,True)
     _label(d,(end-180,156,end,202),"Время",21,SOFT,False,"right")
     top=215; row_h=91 if portrait else 122
     for i,row in enumerate(data["rows"][:4]):
@@ -184,7 +226,7 @@ def render_board(data, *, portrait=False, clip_frame=None, caption="", temperatu
             kind=modes[0] if modes else MODE_LABELS["unknown"]
             prefix=kind if kind in MODE_LABELS.values() and kind!=MODE_LABELS["unknown"] else "Маршрут"
             text=f"{prefix} {route}. {dest}."
-            when=(("Менее минуты" if val=="<1" else f"Через {val} мин") if live else f"По расписанию в {val}")
+            when=(("Менее минуты" if val=="<1" else f"Через {val} мин") if live else f"По расписанию {val}")
         else:
             text="Нет актуального объявления."
             when=""

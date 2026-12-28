@@ -12,7 +12,7 @@ import threading
 import time
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from .passenger_board import board_data, paste_frame, render_board
+from .passenger_board import board_data, paste_frame, render_board, append_route_catalog
 from .runner import state_path
 from .state import read_state
 from .passenger_voice import open_voice
@@ -108,7 +108,7 @@ def _map_path(args):
     return None
 
 
-def _model(args, now, zone, voice=None):
+def _model(args, now, zone, voice=None, runtime_signs=None):
     state=read_state(state_path(args.state_dir,args.stop_id,args.provider))
     if voice is not None:
         voice.tick(state, now, args.stale_after)
@@ -117,6 +117,16 @@ def _model(args, now, zone, voice=None):
     if args.sign_manifest is not None and data["status"]=="live":
         from .passenger_sign import select_sign
         clip=select_sign(state,now,args.sign_manifest,lang="ru",stale_after=args.stale_after)
+    if runtime_signs is not None:
+        # A reviewed complete phrase has priority. The generator observes an
+        # empty event if that clip wins or if the selected data are unavailable.
+        event_state = state if clip is None and data["status"]=="live" else None
+        try:
+            generated = runtime_signs.request(event_state, now, stale_after=args.stale_after, lang="ru")
+        except (OSError,ValueError,RuntimeError):
+            generated = None
+        if clip is None and event_state is not None:
+            clip=generated
     from .weather_auto import weather_path
     weather_file = args.weather if args.weather is not None else weather_path(args.state_dir,args.provider,args.stop_id)
     detail=read_weather_detail(weather_file,args.provider,args.stop_id,now)
@@ -128,11 +138,15 @@ def _model(args, now, zone, voice=None):
 def run(args):
     from PIL import Image
     zone=ZoneInfo(args.timezone) if args.timezone else None
+    from .station_raster import load_raster, append_raster
+    raster=load_raster(args.station_raster,args.provider,args.stop_id) if args.station_raster else None
     if args.snapshot:
         data,clip,temp,station_map,detail=_model(args,int(time.time()),zone)
         # One still cannot demonstrate signing; render the board's real textual fallback.
         im=render_board(data,temperature=temp,portrait=args.portrait,snapshot=True)
+        im=append_route_catalog(im,data,args.portrait)
         im=compose_context(im,station_map,detail,args.portrait)
+        im=append_raster(im,raster,args.portrait)
         im.save(args.snapshot,format="PNG")
         return 0
     from PIL import ImageTk
@@ -149,11 +163,18 @@ def run(args):
     view.pack(fill="both",expand=True)
     player=SignPlayer()
     voice=open_voice(args)
+    runtime_signs=None
+    if args.sign_components is not None:
+        from .runtime_signs import RuntimeSigns
+        try:
+            runtime_signs=RuntimeSigns(args.sign_components,args.sign_cache or args.state_dir/"sign-cache")
+        except (OSError,ValueError,RuntimeError):
+            print("FloydSystem: component sign pack unavailable; keeping text and reviewed complete clips.",file=sys.stderr)
     viewstate={"at":None,"clip":None,"last":None}
     def tick():
         now=int(time.time())
         if now!=viewstate["at"]:
-            data,clip,temp,station_map,detail=_model(args,now,zone,voice)
+            data,clip,temp,station_map,detail=_model(args,now,zone,voice,runtime_signs)
             player.choose(clip)
             viewstate.update(at=now,data=data,clip=clip,temp=temp,station_map=station_map,detail=detail)
         frame=player.latest()
@@ -166,7 +187,9 @@ def run(args):
             if base_key!=viewstate.get("base_key"):
                 viewstate["base"]=render_board(data,portrait=portrait,video_ready=frame is not None,
                                                caption=clip.caption if clip else "",temperature=viewstate["temp"])
+                viewstate["base"]=append_route_catalog(viewstate["base"],data,portrait)
                 viewstate["base"]=compose_context(viewstate["base"],viewstate["station_map"],viewstate["detail"],portrait)
+                viewstate["base"]=append_raster(viewstate["base"],raster,portrait)
                 viewstate["base_key"]=base_key
                 viewstate["last"]=None
             key=(id(frame),w,h)
@@ -191,8 +214,12 @@ def run(args):
         try:
             player.stop()
         finally:
-            if voice is not None:
-                voice.close()
+            try:
+                if voice is not None:
+                    voice.close()
+            finally:
+                if runtime_signs is not None:
+                    runtime_signs.close(wait=False)
     return 0
 
 
@@ -204,15 +231,23 @@ def main(argv=None):
     cli.add_argument("--provider",default="foli")
     cli.add_argument("--timezone",help="station time zone (default: kiosk system time zone)")
     cli.add_argument("--sign-manifest",type=Path)
+    cli.add_argument("--sign-components",type=Path,help="reviewed component pack for automatic local video assembly")
+    cli.add_argument("--sign-cache",type=Path,help="local generated video cache (default: state-dir/sign-cache)")
     cli.add_argument("--voice",choices=("off","ru","en","ru-en"),default="off")
     cli.add_argument("--voice-volume",type=int,default=60)
+    cli.add_argument("--voice-eta",action="store_true",help="announce approximate minutes from the fresh prognosis in each language")
     cli.add_argument("--station-map",type=Path,help="optional reviewed local stop map")
+    cli.add_argument("--station-raster",type=Path,help="optional approved local raster map manifest")
     cli.add_argument("--weather",type=Path,help="optional local station thermometer JSON")
     cli.add_argument("--stale-after",type=int,default=120)
     cli.add_argument("--windowed",action="store_true")
     cli.add_argument("--portrait",action="store_true")
     cli.add_argument("--snapshot",type=Path,help="write a PNG instead of opening the window")
     args=cli.parse_args(argv)
+    if args.voice_eta and args.voice=="off":
+        cli.error("--voice-eta requires an enabled voice")
+    if args.sign_cache and not args.sign_components:
+        cli.error("--sign-cache requires --sign-components")
     if not 0<=args.voice_volume<=100:
         cli.error("--voice-volume must be in 0..100")
     if not 30<=args.stale_after<=3600:

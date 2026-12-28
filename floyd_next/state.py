@@ -57,6 +57,9 @@ def _snapshot(data, stop_id, now):
         trip, route, dest, eta, scheduled = (
             row.get(k) for k in ("trip_id", "route", "destination", "arrival_at", "scheduled_at"))
         live_eta = row.get("realtime", False)
+        approximate=row.get("schedule_approximate",False)
+        if type(approximate) is not bool or (approximate and live_eta):
+            return None
         if not (type(live_eta) is bool and _text(trip, 128) and trip not in seen and _text(route) and
                 _text(dest) and _timestamp(eta) and
                 (scheduled is None or _timestamp(scheduled))):
@@ -64,7 +67,8 @@ def _snapshot(data, stop_id, now):
         seen.add(trip)
         arrivals.append({"trip_id": trip, "route": route, "destination": dest,
                          "arrival_at": eta, "scheduled_at": scheduled, "realtime": live_eta,
-                         "mode": normalized_mode(row.get("mode"))})
+                         "mode": normalized_mode(row.get("mode")),
+                         **({"schedule_approximate":True} if approximate else {})})
     arrivals.sort(key=lambda r: (r["arrival_at"], r["trip_id"]))
     source, attribution = (data.get(k, "") for k in ("source", "attribution"))
     if not all(s == "" or _text(s, 512) for s in (source, attribution)):

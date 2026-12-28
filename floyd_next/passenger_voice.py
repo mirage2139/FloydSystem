@@ -89,9 +89,10 @@ def speak(engine, lang, phrase, volume):
 
 class Voice:
     """Call tick once a second with the same snapshot used for the screen."""
-    def __init__(self, stop, mode, volume, ledger, engine, *, play=speak):
+    def __init__(self, stop, mode, volume, ledger, engine, *, play=speak, announce_eta=False):
         self.stop, self.languages = stop, LANGUAGES[mode]
         self.volume, self.ledger, self.engine, self.play = volume, ledger, engine, play
+        self.announce_eta = announce_eta
         self.pending = {}
         self.proc = self.current = None
         self.deadline = 0.0
@@ -166,8 +167,13 @@ class Voice:
                 lang = langs.pop(0)
                 if not self.ledger.claim(key, lang, now):
                     continue
-                # Speak a phase, not a minute count that could expire mid-sentence.
-                self.proc = self.play(self.engine, lang, format_announcement(rows[key], lang), self.volume)
+                # The historical announcer gave the minutes. Opt in to the
+                # approximate ETA computed anew for each language immediately
+                # before playback, only for the same still-confirmed event.
+                event=rows[key]
+                if self.announce_eta:
+                    event={**event,"remaining_seconds":event["arrival_at"]-now}
+                self.proc = self.play(self.engine, lang, format_announcement(event, lang), self.volume)
                 self.current, self.deadline = key, time.monotonic() + 40
                 return
 
@@ -196,7 +202,8 @@ def open_voice(args):
         db = state_path(directory, args.stop_id, args.provider).with_suffix(".voice.sqlite3")
         if directory.is_symlink() or db.is_symlink() or (db.exists() and not db.is_file()):
             raise ValueError("use a trusted kiosk-owned state directory")
-        return Voice(args.stop_id, args.voice, args.voice_volume, Ledger(db), engine)
+        return Voice(args.stop_id, args.voice, args.voice_volume, Ledger(db), engine,
+                     announce_eta=getattr(args,"voice_eta",False))
     except (OSError, sqlite3.Error, ValueError) as err:
         print(f"FloydSystem: speech disabled ({type(err).__name__}); visual board remains active.", file=sys.stderr)
         return None

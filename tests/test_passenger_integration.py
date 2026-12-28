@@ -38,6 +38,33 @@ class TestKioskIntegration(unittest.TestCase):
             self.assertEqual(model[0]["rows"],[])
             voice.tick.assert_called_with(state,NOW+121,120)
 
+    def test_dynamic_signs_only_receive_selected_fresh_event(self):
+        with tempfile.TemporaryDirectory() as d:
+            args,state=fixture(Path(d))
+            manager=Mock()
+            generated=object()
+            manager.request.return_value=generated
+            data,clip,*_=passenger._model(args,NOW,timezone.utc,runtime_signs=manager)
+            self.assertEqual(data["status"],"live")
+            self.assertIs(clip,generated)
+            manager.request.assert_called_once_with(state,NOW,stale_after=120,lang="ru")
+            manager.request.return_value=None
+            data,clip,*_=passenger._model(args,NOW+121,timezone.utc,runtime_signs=manager)
+            self.assertEqual(data["status"],"stale")
+            self.assertIsNone(clip)
+            manager.request.assert_called_with(None,NOW+121,stale_after=120,lang="ru")
+
+    def test_reviewed_complete_clip_wins_over_auto(self):
+        with tempfile.TemporaryDirectory() as d:
+            args,_=fixture(Path(d))
+            args.sign_manifest=Path(d)/"reviewed.json"
+            manager=Mock()
+            chosen=object()
+            with patch("floyd_next.passenger_sign.select_sign",return_value=chosen):
+                model=passenger._model(args,NOW,timezone.utc,runtime_signs=manager)
+            self.assertIs(model[1],chosen)
+            manager.request.assert_called_once_with(None,NOW,stale_after=120,lang="ru")
+
     def test_map_is_default_only_for_exact_known_stop(self):
         with tempfile.TemporaryDirectory() as d:
             args,_=fixture(Path(d))

@@ -248,27 +248,33 @@ def _station(s: dict, now: int, stale_after: int) -> str:
                 continue
             route, dest = _text(item.get("route")), _text(item.get("destination"))
             if route or dest:
-                upcoming.append((at, route, dest, item.get("realtime") is True))
+                upcoming.append((at, route, dest, item.get("realtime") is True,
+                                 item.get("schedule_approximate") is True))
             else:
                 partial = True
         if upcoming:
-            heading = "Время в сохранённом снимке" if historic else "Ближайшие прибытия"
+            heading = ("Время в сохранённом снимке" if historic else
+                       "Ближайшие прибытия" if any(r[3] for r in upcoming) else "Прибытия по расписанию")
             time_heading = "Время снимка" if historic else "Прибытие"
             shown = min(len(upcoming), _MAX_ROWS)
             chunks.append(f'<div class="departure-heading"><h4>{heading}</h4>'
                           f'<span class="section-subtitle">{shown} из {len(upcoming)} записей</span></div>'
                           f'<div class="table-labels" aria-hidden="true"><span>Маршрут</span>'
                           f'<span>Направление</span><span>{time_heading}</span></div><ol class="arrivals">')
-            for at, route, dest, realtime in sorted(upcoming)[:_MAX_ROWS]:
+            for at, route, dest, realtime, approximate in sorted(upcoming)[:_MAX_ROWS]:
                 if historic:
                     time_label = _utc(at)
                     time_class = "history-time"
                     origin = "Было в прогнозе транспорта" if realtime else "Было по расписанию"
-                else:
+                elif realtime:
                     mins = (at - now + 59) // 60
                     time_label = "Сейчас" if not mins else f"{mins} мин"
                     time_class = "eta"
-                    origin = "По данным транспорта" if realtime else "По расписанию"
+                    origin = "По данным транспорта"
+                else:
+                    time_label = ("≈ " if approximate else "") + _utc(at)
+                    time_class = "history-time"
+                    origin = "По расписанию"
                 chunks.append(f'<li class="arrival-row"><span class="route-pill">{route or "—"}</span>'
                               f'<span class="destination">{dest or "Направление не указано"}'
                               f'<small class="origin">{origin}</small></span>'
@@ -297,7 +303,7 @@ def _station(s: dict, now: int, stale_after: int) -> str:
                 route = _text(event.get("route"))
                 dest = _text(event.get("destination"))
                 # Only current, realtime rows may assert that a vehicle is arriving.
-                if (at, route, dest, True) not in upcoming:
+                if not any(row[:4] == (at,route,dest,True) for row in upcoming):
                     continue
                 verb = "Прибывает" if kind == "arriving" else "Приближается"
                 message = f'<li>{verb}: {" · ".join(x for x in (route, dest) if x)}</li>'

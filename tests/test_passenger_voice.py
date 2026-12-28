@@ -149,3 +149,14 @@ class VoiceTests(unittest.TestCase):
         self.voice.tick(s, NOW+10)
         self.assertIsNone(self.voice.proc)
         self.assertEqual(len(self.calls), 1)
+
+    def test_optional_eta_is_recomputed_before_each_language(self):
+        self.voice.announce_eta=True
+        s=state(121)
+        self.voice.tick(s,NOW)
+        self.assertIn("3 минуты",self.calls[-1][1])
+        self.voice.proc.status=0
+        newer=state(119,now=NOW+2,previous=s)
+        self.voice.tick(newer,NOW+2)
+        self.assertIn("2 minutes",self.calls[-1][1])
+        self.assertEqual(len(self.calls),2)

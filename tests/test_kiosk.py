@@ -53,6 +53,19 @@ class KioskTest(unittest.TestCase):
                     kiosk.main([*self.base,*opts])
         popen.assert_not_called()
 
+    def test_component_pack_raster_and_voice_eta_reach_passenger(self):
+        worker=Mock()
+        worker.poll.return_value=0
+        with patch.object(kiosk.subprocess,"Popen",return_value=worker):
+            with patch.object(kiosk.passenger,"main",return_value=0) as gui:
+                result=kiosk.main([*self.base,"--sign-components","signs.json","--sign-cache","cache",
+                                   "--station-raster","map.json","--voice","ru-en","--voice-eta"])
+        self.assertEqual(result,0)
+        args=gui.call_args.args[0]
+        for option,val in (("--sign-components","signs.json"),("--sign-cache","cache"),("--station-raster","map.json")):
+            self.assertEqual(args[args.index(option)+1],val)
+        self.assertIn("--voice-eta",args)
+
     def test_gui_failure_closes_workers(self):
         worker=Mock()
         worker.poll.return_value=None

@@ -26,6 +26,12 @@ def prepare(cli, args):
         except ZoneInfoNotFoundError:
             cli.error("unknown timezone; install tzdata if needed")
     if args.weather_noncommercial:
+        if args.lat is None and args.lon is None:
+            from .station_setup import configured_coordinates
+            try:
+                args.lat,args.lon=configured_coordinates(selected[0])
+            except ValueError:
+                cli.error("noncommercial weather requires reviewed station coordinates or --lat and --lon")
         if not (args.lat is not None and args.lon is not None
                 and math.isfinite(args.lat) and math.isfinite(args.lon)
                 and -90 <= args.lat <= 90 and -180 <= args.lon <= 180):
@@ -42,12 +48,14 @@ def prepare(cli, args):
                          str(args.lat), "--lon", str(args.lon), "--watch"])
     ui = [*common, *station, "--stale-after", str(args.stale_after),
           "--voice", args.voice, "--voice-volume", str(args.voice_volume)]
-    for name in ("timezone", "sign_manifest", "station_map", "weather"):
+    for name in ("timezone", "sign_manifest", "sign_components", "sign_cache", "station_map", "station_raster", "weather"):
         value = getattr(args, name)
         if value is not None:
             ui.extend(["--" + name.replace("_", "-"), str(value)])
     if selected[0].get("stop_name"):
         ui.extend(["--stop-name", str(selected[0]["stop_name"])])
+    if args.voice_eta:
+        ui.append("--voice-eta")
     if args.portrait:
         ui.append("--portrait")
     if args.windowed:
@@ -77,6 +85,9 @@ def main(argv=None):
     cli.add_argument("--interval", type=int, default=60)
     cli.add_argument("--stale-after", type=int, default=120)
     cli.add_argument("--sign-manifest", type=Path)
+    cli.add_argument("--sign-components", type=Path, help="reviewed pack for automatic local sign generation")
+    cli.add_argument("--sign-cache", type=Path)
+    cli.add_argument("--station-raster", type=Path)
     cli.add_argument("--station-map", type=Path)
     cli.add_argument("--weather", type=Path, help="reviewed external/local weather source (overrides automatic cache)")
     cli.add_argument("--weather-noncommercial", action="store_true", help="explicitly enable free noncommercial Open-Meteo weather")
@@ -84,12 +95,17 @@ def main(argv=None):
     cli.add_argument("--lon", type=float)
     cli.add_argument("--voice", choices=("off", "ru", "en", "ru-en"), default="off")
     cli.add_argument("--voice-volume", type=int, default=60)
+    cli.add_argument("--voice-eta",action="store_true",help="announce approximate minutes from fresh predictions")
     cli.add_argument("--portrait", action="store_true")
     cli.add_argument("--windowed", action="store_true")
     args = cli.parse_args(argv)
     if not (30 <= args.interval <= 3600 and args.interval <= args.stale_after <= 3600
             and 0 <= args.voice_volume <= 100):
         cli.error("invalid polling interval, stale timeout or volume")
+    if args.voice_eta and args.voice=="off":
+        cli.error("--voice-eta requires an enabled voice")
+    if args.sign_cache and not args.sign_components:
+        cli.error("--sign-cache requires --sign-components")
     if args.weather and args.weather_noncommercial:
         cli.error("select one weather source, not both")
     workers = []

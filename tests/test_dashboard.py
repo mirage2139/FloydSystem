@@ -19,7 +19,7 @@ def station(**changes):
         "stop_id": "test-1", "stop_name": "Тестовая", "checked_at": NOW,
         "observed_at": NOW - 10, "status": "live",
         "arrivals": [{"route": "Т1", "destination": "Тестовый парк",
-                      "arrival_at": NOW + 61, "trip_id": "hidden-trip"}],
+                      "arrival_at": NOW + 61, "trip_id": "hidden-trip","realtime":True}],
         "announced": "hidden-state",
     }, **changes)
 
@@ -31,6 +31,13 @@ class DashboardTests(unittest.TestCase):
             self.assertIn(label, html)
         self.assertNotIn("hidden-trip", html)
         self.assertNotIn("hidden-state", html)
+
+    def test_published_schedule_uses_absolute_time_not_countdown(self):
+        html=dashboard.render_dashboard([station(arrivals=[{"route":"1","destination":"Тест",
+             "arrival_at":NOW+61,"realtime":False,"schedule_approximate":True}])],NOW)
+        self.assertIn("Прибытия по расписанию",html)
+        self.assertIn("≈ "+dashboard._utc(NOW+61),html)
+        self.assertNotIn("2 мин",html)
 
     def test_nothing_invented_and_expired_dropped(self):
         html = dashboard.render_dashboard([], NOW)
@@ -63,7 +70,7 @@ class DashboardTests(unittest.TestCase):
 
     def test_render_whitelisted_fields_and_finite_times(self):
         html = dashboard.render_dashboard([station(stop_name="<b>Тест</b>", arrivals=[
-            {"route":"М&1","destination":"Зал <А>","arrival_at":NOW},
+            {"route":"М&1","destination":"Зал <А>","arrival_at":NOW,"realtime":True},
             {"route":"NaN-route","arrival_at":float("nan")},
             {"route":"bool-route","arrival_at": True},
             {"route":"long-route","arrival_at":10**100},
