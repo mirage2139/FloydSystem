@@ -111,7 +111,7 @@ def _stop_sign(d,x,y):
 
 
 def video_rect(portrait):
-    return (60,679,740,895) if portrait else (980,226,1372,603)
+    return (60,635,740,895) if portrait else (980,181,1372,603)
 
 
 def paste_frame(image, frame, portrait):
@@ -170,16 +170,14 @@ def render_board(data, *, portrait=False, clip_frame=None, caption="", temperatu
     sx,sy,ex,ey=(margin,610,W-margin,1005) if portrait else (956,157,W-margin,713)
     d.rectangle((sx,sy,ex,ey),fill="#1b2926")
     d.rectangle((sx,sy,sx+8,ey),fill=SIGNAL)
-    _label(d,(sx+27,sy+17,ex-22,sy+58),"Жестовый язык",32,INK,True)
     rows = data["rows"]
     if clip_frame is not None or video_ready:
         if clip_frame is not None:
             paste_frame(image,clip_frame,portrait)
         _label(d,(sx+25,ey-105,ex-23,ey-12),caption,25,INK,wrap=True)
     else:
-        _label(d,(sx+26,sy+64,ex-23,sy+116),"Видео перевода недоступно",23,SOFT,wrap=True)
-        d.line((sx+27,sy+133,ex-24,sy+133),fill=RULE,width=2)
-        _label(d,(sx+25,sy+150,ex-23,sy+192),"ТЕКСТ ОБЪЯВЛЕНИЯ",18,SIGNAL,True)
+        _label(d,(sx+26,sy+23,ex-23,sy+65),"Объявление",30,INK,True)
+        d.line((sx+27,sy+84,ex-24,sy+84),fill=RULE,width=2)
         if rows:
             route,dest,val,note,live=rows[0]
             modes=data.get("modes",[])
@@ -190,7 +188,7 @@ def render_board(data, *, portrait=False, clip_frame=None, caption="", temperatu
         else:
             text="Нет актуального объявления."
             when=""
-        _label(d,(sx+25,sy+205,ex-23,ey-74),text,35,INK,True,wrap=True)
+        _label(d,(sx+25,sy+102,ex-23,ey-74),text,35,INK,True,wrap=True)
         _label(d,(sx+25,ey-66,ex-23,ey-17),when,25,SOFT)
     footer=H-62
     d.line((margin,footer-12,W-margin,footer-12),fill=RULE,width=2)
