@@ -72,6 +72,8 @@ def select_sign(state: dict, now: int, manifest: Path | None, *,
         return None
     try:
         root, data = _read_manifest(manifest)
+        if data.get("draft") is True:
+            return None
         phrase = format_announcement(event, lang)
         entry = _index_entries(data).get((lang, phrase, event["route"],
                                            event["destination"], event["kind"]))
@@ -87,6 +89,10 @@ def select_sign(state: dict, now: int, manifest: Path | None, *,
             return None
         path = _local_video(root, entry)
         if path is not None:
+            if "sha256" in entry:
+                from .sign_pack import checksum
+                if not isinstance(entry["sha256"], str) or checksum(path) != entry["sha256"]:
+                    return None
             return SignClip(path, phrase, entry["license"], language, event["route"])
     except (OSError, ValueError, UnicodeError, RecursionError, RuntimeError):
         pass

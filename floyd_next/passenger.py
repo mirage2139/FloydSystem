@@ -2,12 +2,10 @@
 from __future__ import annotations
 
 import argparse
-import json
 import math
 from pathlib import Path
 import queue
 import shutil
-import stat
 import subprocess
 import sys
 import threading
@@ -17,6 +15,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from .passenger_board import board_data, paste_frame, render_board
 from .runner import state_path
 from .state import read_state
+from .passenger_voice import open_voice
+from .station_context import _load, compose_context, read_station_map, read_weather_detail
 
 
 class SignPlayer:
@@ -88,45 +88,49 @@ class SignPlayer:
         return self.frame
 
 
-def weather(path,stop_id,now):
-    """Optional co-located station reading, not a temperature inferred from an ETA feed."""
-    if path is None:
+def weather(path,stop_id,now,provider=None):
+    """Legacy station thermometer; never interpret an invalid v1 detail as legacy."""
+    w=_load(path,4096)
+    if not w or "schema" in w or ("provider" in w and w["provider"]!=provider):
         return None
-    try:
-        if path.is_symlink() or not stat.S_ISREG(path.stat().st_mode):
-            return None
-        with path.open("rb") as src:
-            buf=src.read(4097)
-        if len(buf)>4096:
-            return None
-        w=json.loads(buf)
-        if not isinstance(w,dict) or w.get("stop_id")!=stop_id or type(w.get("observed_at")) is not int or not 0<=now-w["observed_at"]<=3600:
-            return None
-        temp=w.get("temperature_c")
-        if type(temp) in (float,int) and math.isfinite(temp) and -90<=temp<=65:
-            return f"{temp:+.0f} °C"
-    except (OSError,ValueError,TypeError,OverflowError,RecursionError):
-        pass
+    if w.get("stop_id")!=stop_id or type(w.get("observed_at")) is not int or not 0<=now-w["observed_at"]<=3600:
+        return None
+    temp=w.get("temperature_c")
+    if type(temp) in (float,int) and -90<=temp<=65 and math.isfinite(temp):
+        return f"{temp:+.0f} °C"
+    return None
+
+def _map_path(args):
+    if args.station_map is not None:
+        return args.station_map
+    if (args.provider,args.stop_id)==("foli","4"):
+        return Path(__file__).resolve().parents[1]/"examples/station-maps/foli-4.json"
     return None
 
 
-def _model(args, now, zone):
+def _model(args, now, zone, voice=None):
     state=read_state(state_path(args.state_dir,args.stop_id,args.provider))
+    if voice is not None:
+        voice.tick(state, now, args.stale_after)
     data=board_data(state,args.stop_id,now,zone,stop_name=args.stop_name,stale_after=args.stale_after)
     clip=None
     if args.sign_manifest is not None and data["status"]=="live":
         from .passenger_sign import select_sign
         clip=select_sign(state,now,args.sign_manifest,lang="ru",stale_after=args.stale_after)
-    return data,clip,weather(args.weather,args.stop_id,now)
+    detail=read_weather_detail(args.weather,args.provider,args.stop_id,now)
+    temp=detail.temperature if detail else weather(args.weather,args.stop_id,now,args.provider)
+    station_map=read_station_map(_map_path(args),args.provider,args.stop_id)
+    return data,clip,temp,station_map,detail
 
 
 def run(args):
     from PIL import Image
     zone=ZoneInfo(args.timezone) if args.timezone else None
     if args.snapshot:
-        data,clip,temp=_model(args,int(time.time()),zone)
+        data,clip,temp,station_map,detail=_model(args,int(time.time()),zone)
         # One still cannot demonstrate signing; render the board's real textual fallback.
         im=render_board(data,temperature=temp,portrait=args.portrait,snapshot=True)
+        im=compose_context(im,station_map,detail,args.portrait)
         im.save(args.snapshot,format="PNG")
         return 0
     from PIL import ImageTk
@@ -142,23 +146,25 @@ def run(args):
     view=tk.Label(root,bg="#101917",borderwidth=0,highlightthickness=0)
     view.pack(fill="both",expand=True)
     player=SignPlayer()
+    voice=open_voice(args)
     viewstate={"at":None,"clip":None,"last":None}
     def tick():
         now=int(time.time())
         if now!=viewstate["at"]:
-            data,clip,temp=_model(args,now,zone)
+            data,clip,temp,station_map,detail=_model(args,now,zone,voice)
             player.choose(clip)
-            viewstate.update(at=now,data=data,clip=clip,temp=temp)
+            viewstate.update(at=now,data=data,clip=clip,temp=temp,station_map=station_map,detail=detail)
         frame=player.latest()
         w,h=max(1,view.winfo_width()),max(1,view.winfo_height())
         if w>=2 and h>=2:
             portrait=args.portrait or h>w
             data=viewstate["data"]
             clip=viewstate["clip"]
-            base_key=(data,viewstate["temp"],clip,frame is not None,portrait)
+            base_key=(data,viewstate["temp"],clip,frame is not None,portrait,viewstate["station_map"],viewstate["detail"])
             if base_key!=viewstate.get("base_key"):
                 viewstate["base"]=render_board(data,portrait=portrait,video_ready=frame is not None,
                                                caption=clip.caption if clip else "",temperature=viewstate["temp"])
+                viewstate["base"]=compose_context(viewstate["base"],viewstate["station_map"],viewstate["detail"],portrait)
                 viewstate["base_key"]=base_key
                 viewstate["last"]=None
             key=(id(frame),w,h)
@@ -180,7 +186,11 @@ def run(args):
         root.after_idle(tick)
         root.mainloop()
     finally:
-        player.stop()
+        try:
+            player.stop()
+        finally:
+            if voice is not None:
+                voice.close()
     return 0
 
 
@@ -192,12 +202,17 @@ def main(argv=None):
     cli.add_argument("--provider",default="foli")
     cli.add_argument("--timezone",help="station time zone (default: kiosk system time zone)")
     cli.add_argument("--sign-manifest",type=Path)
+    cli.add_argument("--voice",choices=("off","ru","en","ru-en"),default="off")
+    cli.add_argument("--voice-volume",type=int,default=60)
+    cli.add_argument("--station-map",type=Path,help="optional reviewed local stop map")
     cli.add_argument("--weather",type=Path,help="optional local station thermometer JSON")
     cli.add_argument("--stale-after",type=int,default=120)
     cli.add_argument("--windowed",action="store_true")
     cli.add_argument("--portrait",action="store_true")
     cli.add_argument("--snapshot",type=Path,help="write a PNG instead of opening the window")
     args=cli.parse_args(argv)
+    if not 0<=args.voice_volume<=100:
+        cli.error("--voice-volume must be in 0..100")
     if not 30<=args.stale_after<=3600:
         cli.error("--stale-after must be in 30..3600 seconds")
     try:

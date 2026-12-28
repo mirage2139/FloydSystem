@@ -1,0 +1,35 @@
+{
+  "schema": "floyd-stop-map/1",
+  "reviewed": true,
+  "provider": "foli",
+  "credit": "Turku Region Public Transport Föli",
+  "licence": "CC BY 4.0",
+  "source_url": "https://data.foli.fi/gtfs/v0/20261223-140229/stops",
+  "as_of": "2026-12-23",
+  "stop": {
+    "id": "4",
+    "name": "Turun linna",
+    "lat": 60.43568,
+    "lon": 22.23014
+  },
+  "nearby": [
+    {
+      "id": "5",
+      "name": "Forum Marinum",
+      "lat": 60.43725,
+      "lon": 22.23518
+    },
+    {
+      "id": "1980",
+      "name": "Turun satama, kaukoliikenne",
+      "lat": 60.4349,
+      "lon": 22.22369
+    },
+    {
+      "id": "2",
+      "name": "Turun satama (Viking)",
+      "lat": 60.43405,
+      "lon": 22.22181
+    }
+  ]
+}

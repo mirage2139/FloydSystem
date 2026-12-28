@@ -18,3 +18,7 @@ floyd-next.local.json
 .floyd-announcements/
 .floyd-exchange/
 floyd-signs.local.json
+
+# Local sign-review artifacts, never publish station-specific approval packs.
+floyd-signs.draft.json
+floyd-signs.json
