@@ -49,6 +49,12 @@ def _route_clip(data, state, event, lang):
         return None
     matches = [r for r in rows if isinstance(r, dict) and
                tuple(r.get(k) for k in keys) == expected]
+    # A legacy untyped route pack was for the bus prototype. Keep old
+    # snapshots working, but never silently apply it to a known tram, etc.
+    mode = event.get("mode", "unknown")
+    matches = [r for r in matches if
+               (r.get("mode") == mode if "mode" in r
+                else mode in ("unknown", "bus"))]
     if len(matches) != 1:
         return None
     row = matches[0]
