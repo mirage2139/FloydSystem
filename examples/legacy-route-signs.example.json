@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "entries": [],
+  "route_clips": [
+    {
+      "language": "ru",
+      "sign_language": "РЖЯ",
+      "source": "ACTUAL_SOURCE",
+      "stop_id": "ACTUAL_STOP",
+      "route": "40",
+      "kind": "approaching",
+      "video": "graph/foz.mp4",
+      "caption": "Маршрут 40 рядом с остановкой.",
+      "license": "",
+      "approved": false
+    },
+    {
+      "language": "ru",
+      "sign_language": "РЖЯ",
+      "source": "ACTUAL_SOURCE",
+      "stop_id": "ACTUAL_STOP",
+      "route": "93",
+      "kind": "approaching",
+      "video": "graph/nth.mp4",
+      "caption": "Маршрут 93 рядом с остановкой.",
+      "license": "",
+      "approved": false
+    },
+    {
+      "language": "ru",
+      "sign_language": "РЖЯ",
+      "source": "ACTUAL_SOURCE",
+      "stop_id": "ACTUAL_STOP",
+      "route": "293",
+      "kind": "approaching",
+      "video": "graph/twnth.mp4",
+      "caption": "Маршрут 293 рядом с остановкой.",
+      "license": "",
+      "approved": false
+    }
+  ]
+}
