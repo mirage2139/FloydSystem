@@ -13,6 +13,7 @@ MAX_ARRIVALS = 512
 MAX_HISTORY = 2048
 CLOCK_SKEW = 15          # Allow small differences between provider and board clocks.
 HISTORY_TTL = 3600       # Forget a trip after an hour without live sightings.
+_ANNOUNCEMENT_LEVELS = {None: 0, "approaching": 1, "arriving": 2}
 MAX_FILE_BYTES = 8 * 1024 * 1024
 
 
@@ -23,6 +24,15 @@ def _timestamp(value):
 def _text(value, limit=256):
     return (isinstance(value, str) and 0 < len(value) <= limit and
             bool(value.strip()) and all(c.isprintable() for c in value))
+
+
+def _phase(seconds):
+    """The same prediction bands drive state transitions and their export."""
+    if 0 <= seconds <= 60:
+        return "arriving"
+    if 60 < seconds <= 300:
+        return "approaching"
+    return None
 
 
 def _snapshot(data, stop_id, now):
@@ -70,6 +80,28 @@ def _history(previous, now):
     return result
 
 
+def _new_announcements(rows, history, now):
+    """Advance the deduplication ledger for a fresh observation."""
+    announcements = []
+    for row in rows:
+        if not row["realtime"]:
+            continue  # Timetabled departures are not observed vehicle predictions.
+        trip = row["trip_id"]
+        phase = _phase(row["arrival_at"] - now)
+        level = _ANNOUNCEMENT_LEVELS[phase]
+        record = history.get(trip)
+        if record:
+            record["last_seen"] = now
+            if level <= record["level"]:
+                continue
+        elif level == 0 or len(history) >= MAX_HISTORY:
+            continue
+        history[trip] = {"level": level, "last_seen": now}
+        announcements.append({**{k: row[k] for k in ("trip_id", "route", "destination", "arrival_at")},
+                              "kind": phase})
+    return announcements
+
+
 def update_state(previous: dict | None, snapshot: dict | None, *,
                  stop_id: str, now: int, stale_after: int = 120, error: bool = False) -> dict:
     """Apply one poll without mutating its inputs, doing I/O, or guessing vehicle data.
@@ -101,24 +133,7 @@ def update_state(previous: dict | None, snapshot: dict | None, *,
                  status="live" if live else "stale", arrivals=rows)
     if not live or (old and obs == old["observed_at"]):
         return state
-    for row in rows:
-        trip = row["trip_id"]
-        remaining = row["arrival_at"] - now
-        level = 2 if remaining <= 60 else 1 if remaining <= 300 else 0
-        record = history.get(trip)
-        if not row["realtime"]:
-            continue  # Timetabled departures are not observed vehicle predictions.
-        if record:
-            record["last_seen"] = now
-            if level <= record["level"]:
-                continue
-        elif level == 0 or len(history) >= MAX_HISTORY:
-            continue
-        history[trip] = {"level": level, "last_seen": now}
-        state["announcements"].append({"trip_id": trip, "route": row["route"],
-                                       "destination": row["destination"],
-                                       "arrival_at": row["arrival_at"],
-                                       "kind": "arriving" if level == 2 else "approaching"})
+    state["announcements"] = _new_announcements(rows, history, now)
     return state
 
 

@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from floyd_next.accessibility import export_announcements, format_announcement
+from floyd_next.state import update_state
 
 
 NOW = 1_800_000_000
@@ -119,6 +120,23 @@ class AccessibilityTests(unittest.TestCase):
             with self.subTest(bad=bad):
                 self.assertEqual(export_announcements(bad, NOW, self.out), [])
         self.assertFalse(self.out.exists())
+
+    def test_state_and_export_share_exact_prediction_boundaries(self):
+        for seconds, expected in [(-1, None), (0, "arriving"), (60, "arriving"),
+                                  (61, "approaching"), (300, "approaching"), (301, None)]:
+            for realtime in (True, False):
+                with self.subTest(seconds=seconds, realtime=realtime):
+                    data = state(seconds, trip=f"{seconds}-{realtime}")
+                    data["arrivals"][0]["realtime"] = realtime
+                    updated = update_state(None, data, stop_id=data["stop_id"], now=NOW)
+                    result = export_announcements(updated, NOW, self.out, languages=("ru",))
+                    if expected and realtime:
+                        self.assertEqual([x["kind"] for x in result], [expected])
+                        self.assertEqual(result[0]["remaining_seconds"], seconds)
+                        self.assertEqual(result[0]["source"], "synthetic")
+                        self.assertEqual(result[0]["attribution"], "Synthetic only")
+                    else:
+                        self.assertEqual(result, [])
 
     def test_aged_event_crosses_phase_without_speaking_wrong_phrase(self):
         self.assertEqual(export_announcements(state(61), NOW+2, self.out), [])

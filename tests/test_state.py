@@ -136,6 +136,20 @@ class StateTests(unittest.TestCase):
     def test_small_provider_clock_skew_is_accepted(self):
         self.assertEqual(poll(None, snap(30, at=T+5))["status"], "live")
 
+    def test_history_refreshes_on_live_delay_but_not_timetable(self):
+        prev = poll(None, snap(100))
+        delayed = poll(prev, snap(900, at=T+1), now=T+1)
+        self.assertEqual(delayed["announced"]["a"], {"level": 1, "last_seen": T+1})
+        self.assertEqual(kinds(delayed), [])
+        scheduled = snap(100, at=T+2)
+        scheduled["arrivals"][0]["realtime"] = False
+        next_state = poll(delayed, scheduled, now=T+2)
+        self.assertEqual(next_state["announced"], delayed["announced"])
+        self.assertEqual(kinds(next_state), [])
+        # Later prediction still advances the phase exactly once.
+        imminent = poll(next_state, snap(10, at=T+3), now=T+3)
+        self.assertEqual(kinds(imminent), ["arriving"])
+
     def test_expired_history_does_not_accumulate_forever(self):
         prev = poll(None, snap(60))
         st = poll(prev, {**snap(0, at=T+86401), "arrivals": []}, now=T+86401)

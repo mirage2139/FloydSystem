@@ -145,6 +145,35 @@ class DashboardTests(unittest.TestCase):
             html = dashboard.render_dashboard([s],NOW)
             self.assertNotIn('href="https://',html)
 
+    def test_overview_uses_effective_freshness_and_only_readable_snapshots(self):
+        html = dashboard._render([
+            station(stop_id="fresh"),
+            station(stop_id="aged", observed_at=NOW-121),
+            station(stop_id="failed", status="unavailable", observed_at=None),
+            {"not_a_station":"x"},
+        ], NOW, 120, partial=True)
+        for key, count in (("total",3),("live",1),("stale",1),("unavailable",1)):
+            self.assertIn(f'data-metric="{key}" data-count="{count}"', html)
+        self.assertIn("Часть данных не удалось прочитать или показать.",html)
+        for status in ("live","stale","unavailable"):
+            self.assertIn(f'class="station station--{status}"',html)
+        self.assertNotIn("not_a_station",html)
+        self.assertIn("только прочитанные снимки",html)
+
+    def test_nearest_rows_and_no_fake_coverage_when_empty(self):
+        arrivals = [{"route":f"Поздний-{i}","destination":"Тест","arrival_at":NOW+1000+i}
+                    for i in range(140)]
+        arrivals.append({"route":"ПЕРВЫЙ","destination":"Близко","arrival_at":NOW+1,
+                         "realtime":True})
+        html = dashboard.render_dashboard([station(arrivals=arrivals)],NOW)
+        self.assertIn("ПЕРВЫЙ",html)
+        self.assertEqual(html.count('<li class="arrival-row">'),8)
+        self.assertLess(html.index("ПЕРВЫЙ"),html.index("Поздний-0"))
+        blank = dashboard.render_dashboard([],NOW)
+        self.assertIn('data-metric="total" data-count="0"',blank)
+        self.assertIn("Нет снимков для расчёта",blank)
+        self.assertNotIn("100%",blank.split("<body>",1)[1])
+
     def test_oversized_state_skipped_without_guessing(self):
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)
