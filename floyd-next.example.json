@@ -1,0 +1,9 @@
+{
+  "stops": [
+    {
+      "provider": "foli",
+      "stop_id": "4",
+      "stop_name": "Turun linna"
+    }
+  ]
+}

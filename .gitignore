@@ -10,3 +10,7 @@ temp_files/
 *.sqlite3
 *.db
 
+
+# Local Next deployment; never commit live snapshots or private config.
+.floyd-state/
+floyd-next.local.json
