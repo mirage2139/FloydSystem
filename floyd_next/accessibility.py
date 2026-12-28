@@ -9,23 +9,15 @@ import tempfile
 import wave
 from pathlib import Path
 
+from .state import CLOCK_SKEW, _phase, _text, _timestamp
+
 
 MAX_EVENTS = 512
 MAX_MANIFEST_BYTES = 1024 * 1024
 MAX_VIDEO_BYTES = 64 * 1024 * 1024
 MAX_WAV_BYTES = 32 * 1024 * 1024
-CLOCK_SKEW = 15
 TIMEOUT = 10
 _LANGUAGE_VOICES = {"ru": "ru", "en": "en"}
-
-
-def _text(value, limit=256):
-    return (isinstance(value, str) and 0 < len(value) <= limit and
-            bool(value.strip()) and all(c.isprintable() for c in value))
-
-
-def _timestamp(value):
-    return type(value) is int and 0 <= value <= 253402300799
 
 
 def _event_valid(event):
@@ -33,14 +25,6 @@ def _event_valid(event):
             _text(event.get("route")) and _text(event.get("destination")) and
             _timestamp(event.get("arrival_at")) and
             event.get("kind") in ("approaching", "arriving"))
-
-
-def _phase(seconds):
-    if 0 <= seconds <= 60:
-        return "arriving"
-    if 60 < seconds <= 300:
-        return "approaching"
-    return None
 
 
 def format_announcement(event: dict, lang: str) -> str:
@@ -189,14 +173,15 @@ def _copy_sign(stage, lang, phrase, event, manifest):
     if not _text(relative, 512) or "\\" in relative or ":" in relative:
         return "not_available", None, None
     p = Path(relative)
-    if p.is_absolute() or ".." in p.parts or p.suffix.lower() not in (".mp4", ".webm"):
+    extension = p.suffix.lower()
+    if p.is_absolute() or ".." in p.parts or extension not in (".mp4", ".webm"):
         return "not_available", None, None
     source = root
     for part in p.parts:
         source /= part
         if source.is_symlink():
             return "not_available", None, None
-    target = stage / (lang + "-sign" + p.suffix.lower())
+    target = stage / (lang + "-sign" + extension)
     try:
         if not source.resolve(strict=True).is_relative_to(root):
             return "not_available", None, None
@@ -205,8 +190,8 @@ def _copy_sign(stage, lang, phrase, event, manifest):
             return "not_available", None, None
         with source.open("rb") as media:
             header = media.read(12)
-            if (p.suffix.lower() == ".mp4" and header[4:8] != b"ftyp") or (
-                    p.suffix.lower() == ".webm" and header[:4] != b"\x1a\x45\xdf\xa3"):
+            if (extension == ".mp4" and header[4:8] != b"ftyp") or (
+                    extension == ".webm" and header[:4] != b"\x1a\x45\xdf\xa3"):
                 return "not_available", None, None
             # This is a bounded copy of operator-reviewed media, not video decoding.
             total = len(header)
@@ -223,6 +208,23 @@ def _copy_sign(stage, lang, phrase, event, manifest):
     except (OSError, ValueError):
         target.unlink(missing_ok=True)
         return "not_available", None, None
+
+
+def _language_artifacts(stage, lang, event, manifests, synthesize, digest):
+    """Build the language-specific files in the unpublished staging directory."""
+    phrase = format_announcement(event, lang)
+    text_name = f"{lang}.txt"
+    (stage / text_name).write_text(phrase + "\n", encoding="utf-8")
+    audio_status, audio_engine = (_synthesize(stage, lang, phrase) if synthesize else
+                                  ("not_requested", None))
+    sign_status, video, license_name = _copy_sign(stage, lang, phrase, event, manifests)
+    return {
+        "text": phrase, "text_file": f"{digest}/{text_name}", "audio_status": audio_status,
+        "audio_engine": audio_engine,
+        "wav": f"{digest}/{lang}.wav" if audio_status == "generated" else None,
+        "sign_status": sign_status, "sign_video": f"{digest}/{video}" if video is not None else None,
+        "sign_license": license_name,
+    }
 
 
 def export_announcements(state: dict, now: int, output_dir: Path, *,
@@ -242,10 +244,10 @@ def export_announcements(state: dict, now: int, output_dir: Path, *,
     output_dir = Path(output_dir)
     result = []
     for event in _valid_events(state, now, stale_after):
-        source = state.get("source")
-        source = source if _text(source,512) else ""
-        digest = hashlib.sha256(json.dumps([source, state["stop_id"], event["trip_id"], event["kind"]],
-                                           ensure_ascii=True).encode("ascii")).hexdigest()
+        metadata = {k: state.get(k, "") for k in ("source", "attribution")}
+        metadata = {k: v if _text(v, 512) else "" for k, v in metadata.items()}
+        identity = [metadata["source"], state["stop_id"], event["trip_id"], event["kind"]]
+        digest = hashlib.sha256(json.dumps(identity, ensure_ascii=True).encode("ascii")).hexdigest()
         output_dir.mkdir(parents=True, exist_ok=True)
         if output_dir.is_symlink() or not output_dir.is_dir():
             raise ValueError("output must be an operator-owned directory")
@@ -254,28 +256,13 @@ def export_announcements(state: dict, now: int, output_dir: Path, *,
             continue
         stage = Path(tempfile.mkdtemp(prefix=".event-", dir=output_dir)).resolve()
         try:
-            def relative(name):
-                return digest + "/" + name if name is not None else None
             record = {"event_id": digest, "stop_id": state["stop_id"], **event,
                       "checked_at": state["checked_at"], "observed_at": state["observed_at"],
                       "exported_at": now, "languages": {},
-                      "metadata_file": relative("announcement.json")}
-            for key in ("source", "attribution"):
-                value = state.get(key, "")
-                record[key] = value if _text(value, 512) else ""
+                      "metadata_file": f"{digest}/announcement.json", **metadata}
             for lang in langs:
-                phrase = format_announcement(event, lang)
-                text_name = f"{lang}.txt"
-                (stage / text_name).write_text(phrase + "\n", encoding="utf-8")
-                audio_status, audio_engine = (_synthesize(stage, lang, phrase) if synthesize else
-                                              ("not_requested", None))
-                sign_status, video, license_name = _copy_sign(stage, lang, phrase, event, manifests)
-                record["languages"][lang] = {
-                    "text": phrase, "text_file": relative(text_name), "audio_status": audio_status,
-                    "audio_engine": audio_engine,
-                    "wav": relative(f"{lang}.wav") if audio_status == "generated" else None,
-                    "sign_status": sign_status, "sign_video": relative(video), "sign_license": license_name,
-                }
+                record["languages"][lang] = _language_artifacts(
+                    stage, lang, event, manifests, synthesize, digest)
             (stage / "announcement.json").write_text(json.dumps(record, ensure_ascii=False,
                                                                   indent=2) + "\n", encoding="utf-8")
             try:
