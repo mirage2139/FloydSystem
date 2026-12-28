@@ -65,16 +65,41 @@ def local_sequence(root, route):
     return (head, *middle, after, end)
 
 
-def _duration(path):
+def _process(cmd, *, deadline_seconds, stop_event=None, stdout=None):
+    """Cancel optional background jobs promptly, kill and reap local children."""
+    end = time.monotonic() + deadline_seconds
+    with subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=stdout,
+                          stderr=subprocess.DEVNULL) as proc:
+        try:
+            while True:
+                if stop_event is not None and stop_event.is_set():
+                    raise RuntimeError("Сборка отменена")
+                left = end - time.monotonic()
+                if left <= 0:
+                    raise subprocess.TimeoutExpired(cmd[0], deadline_seconds)
+                try:
+                    output, _ = proc.communicate(timeout=min(left, .1))
+                    if proc.returncode:
+                        raise subprocess.CalledProcessError(proc.returncode, cmd[0])
+                    return output
+                except subprocess.TimeoutExpired:
+                    continue
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.communicate()
+
+
+def _duration(path, *, stop_event=None):
     probe = shutil.which("ffprobe")
     if not probe:
         raise ValueError("Для проверки видео нужен ffprobe")
-    run = subprocess.run(
+    raw = _process(
         [probe,"-v","error","-protocol_whitelist","file,pipe","-f","mov",
          "-select_streams","v:0","-show_entries","stream=width,height,duration",
-         "-of","json","-i",str(path)], stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=8, check=True)
-    rows = json.loads(run.stdout).get("streams", [])
+         "-of","json","-i",str(path)], deadline_seconds=8,
+        stdout=subprocess.PIPE, stop_event=stop_event)
+    rows = json.loads(raw).get("streams", [])
     if len(rows) != 1:
         raise ValueError("Не найден видеопоток")
     w,h = rows[0].get("width"), rows[0].get("height")
@@ -86,12 +111,12 @@ def _duration(path):
     return seconds
 
 
-def encode(parts, output):
+def encode(parts, output, *, stop_event=None):
     """Use video streams only. No audio, network access, subtitles or metadata."""
     engine = shutil.which("ffmpeg")
     if engine is None:
         raise ValueError("Для сборки нужен ffmpeg")
-    lengths = {p:_duration(p) for p in set(parts)}
+    lengths = {p:_duration(p, stop_event=stop_event) for p in set(parts)}
     total = sum(lengths[p] for p in parts)
     if total > 80:
         raise ValueError("Последовательность длиннее 80 секунд")
@@ -107,9 +132,8 @@ def encode(parts, output):
                 "-map_metadata","-1","-map_chapters","-1","-threads","1","-c:v","libx264",
                 "-crf","20","-preset","veryfast","-pix_fmt","yuv420p","-movflags","+faststart",
                 "-fs",str(MAX_VIDEO_BYTES),"-t","81","-n",str(output)])
-    subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                   stderr=subprocess.DEVNULL, check=True, timeout=120)
-    if abs(_duration(output) - total) > 0.15 + len(parts)/24:
+    _process(cmd, deadline_seconds=120, stdout=subprocess.DEVNULL, stop_event=stop_event)
+    if abs(_duration(output, stop_event=stop_event) - total) > 0.15 + len(parts)/24:
         raise ValueError("Собран не весь ролик")
 
 
