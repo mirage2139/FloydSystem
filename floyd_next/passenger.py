@@ -12,7 +12,7 @@ import threading
 import time
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from .passenger_board import board_data, paste_frame, render_board, append_route_catalog
+from .passenger_board import board_data, paste_frame, render_board, append_route_catalog, append_frequency_catalog
 from .runner import state_path
 from .state import read_state
 from .passenger_voice import open_voice
@@ -144,6 +144,7 @@ def run(args):
         data,clip,temp,station_map,detail=_model(args,int(time.time()),zone)
         # One still cannot demonstrate signing; render the board's real textual fallback.
         im=render_board(data,temperature=temp,portrait=args.portrait,snapshot=True)
+        im=append_frequency_catalog(im,data,args.portrait)
         im=append_route_catalog(im,data,args.portrait)
         im=compose_context(im,station_map,detail,args.portrait)
         im=append_raster(im,raster,args.portrait)
@@ -187,6 +188,7 @@ def run(args):
             if base_key!=viewstate.get("base_key"):
                 viewstate["base"]=render_board(data,portrait=portrait,video_ready=frame is not None,
                                                caption=clip.caption if clip else "",temperature=viewstate["temp"])
+                viewstate["base"]=append_frequency_catalog(viewstate["base"],data,portrait)
                 viewstate["base"]=append_route_catalog(viewstate["base"],data,portrait)
                 viewstate["base"]=compose_context(viewstate["base"],viewstate["station_map"],viewstate["detail"],portrait)
                 viewstate["base"]=append_raster(viewstate["base"],raster,portrait)

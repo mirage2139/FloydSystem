@@ -73,12 +73,13 @@ def _label(draw, box, value, size, color=INK, bold=False, align="left", wrap=Fal
 def board_data(state, stop_id, now, zone, *, stop_name=None, stale_after=120):
     """Use a validated checkpoint from read_state; never count down a stale/scheduled trip."""
     name = stop_name or f"Остановка {stop_id}"
-    info = {"name":name, "status":"unavailable", "rows":[], "modes":[], "route_groups":{}, "credit":"",
+    info = {"name":name, "status":"unavailable", "rows":[], "modes":[], "route_groups":{}, "frequency_rows":[], "frequency_modes":[], "credit":"", "preliminary":False,
             "time":datetime.fromtimestamp(now,zone).strftime("%H:%M")}
     if not state or state.get("stop_id") != stop_id:
         return info
     info["name"] = state.get("stop_name") or name
     info["credit"] = state.get("attribution","")
+    info["preliminary"] = state.get("source")=="gtfsschedule:ru:spb" and "предварительное расписание" in info["credit"].lower()
     if state.get("status") == "unavailable":
         return info
     obs,check=state.get("observed_at"),state.get("checked_at")
@@ -105,6 +106,24 @@ def board_data(state, stop_id, now, zone, *, stop_name=None, stale_after=120):
         group=info["route_groups"].setdefault(kind,[])
         if row["route"] not in group:
             group.append(row["route"])
+    # Intervals describe a service window, not any individual vehicle.
+    seen=set()
+    for window in sorted(state.get("frequency_windows",[]),key=lambda w:(max(now,w["window_start"]),w["route"])):
+        if window["window_end"]<=now:
+            continue
+        mode=mode_label(window["mode"])
+        key=(window["route"],window["destination"],mode)
+        if key in seen:
+            continue
+        seen.add(key)
+        begin=datetime.fromtimestamp(window["window_start"],zone).strftime("%H:%M")
+        end=datetime.fromtimestamp(window["window_end"],zone).strftime("%H:%M")
+        minutes=math.ceil(window["headway_secs"]/60)
+        info["frequency_rows"].append((window["route"],window["destination"],f"≈{minutes} мин",f"{begin}–{end}",False))
+        info["frequency_modes"].append(mode)
+        group=info["route_groups"].setdefault(mode,[])
+        if window["route"] not in group:
+            group.append(window["route"])
     return info
 
 
@@ -140,6 +159,37 @@ def append_route_catalog(image, data, portrait=False):
         items.append(f"{label}: {', '.join(shown)}{suffix}")
     _label(d,(margin,cut+34,w-margin,cut+extra-9),"  ·  ".join(items),20,SOFT,wrap=True)
     return result
+
+
+def append_frequency_catalog(image,data,portrait=False):
+    """Show remaining frequency service distinctly from exact planned times."""
+    rows=data.get("frequency_rows",[])
+    first=0 if data["rows"] else 4  # Main panel already shows 4 if interval-only.
+    rows=rows[first:first+8]
+    if not rows:
+        return image
+    from PIL import Image,ImageDraw
+    w,h=image.size
+    margin=36 if portrait else 44
+    cols=1 if portrait else 2
+    line=45 if portrait else 38
+    num=math.ceil(len(rows)/cols)
+    extra=42+num*line+12
+    cut=h-78
+    out=Image.new("RGB",(w,h+extra),BG)
+    out.paste(image.crop((0,0,w,cut)),(0,0))
+    out.paste(image.crop((0,cut,w,h)),(0,cut+extra))
+    d=ImageDraw.Draw(out)
+    _label(d,(margin,cut+2,w-margin,cut+35),"Интервалы по расписанию · не прогноз",22,INK,True)
+    width=(w-2*margin)//cols
+    modes=data.get("frequency_modes",[])
+    for i,(route,dest,interval,window,_) in enumerate(rows):
+        col=i%cols
+        x=margin+col*width
+        y=cut+40+(i//cols)*line
+        mode=modes[first+i] if first+i<len(modes) else "Транспорт"
+        _label(d,(x,y,x+width-10,y+line-2),f"{mode} {route}: {interval} · {window} · {dest}",18,SOFT)
+    return out
 
 
 def _stop_sign(d,x,y):
@@ -180,11 +230,17 @@ def render_board(data, *, portrait=False, clip_frame=None, caption="", temperatu
         _label(d,(W-190,94,W-margin,120),temperature,18,SOFT,False,"right")
     d.line((margin,140,W-margin,140),fill=RULE,width=2)
     left=margin; end=W-margin if portrait else 909
+    freq_rows=data.get("frequency_rows",[])
+    interval_only=not data["rows"] and bool(freq_rows)
+    displayed=freq_rows if interval_only else data["rows"]
+    displayed_modes=data.get("frequency_modes",[]) if interval_only else data.get("modes",[])
     schedule_only=bool(data["rows"]) and not any(row[4] for row in data["rows"])
-    _label(d,(left,152,end-210,204),"Прибытия по расписанию" if schedule_only else "Ближайшие прибытия",32,INK,True)
-    _label(d,(end-180,156,end,202),"Время",21,SOFT,False,"right")
+    heading=("Предварительное расписание" if data.get("preliminary") else
+             "Интервальное расписание" if interval_only else "Прибытия по расписанию" if schedule_only else "Ближайшие прибытия")
+    _label(d,(left,152,end-210,204),heading,32,INK,True)
+    _label(d,(end-180,156,end,202),"Интервал" if interval_only else "Время",21,SOFT,False,"right")
     top=215; row_h=91 if portrait else 122
-    for i,row in enumerate(data["rows"][:4]):
+    for i,row in enumerate(displayed[:4]):
         y=top+i*row_h
         route,dest,value,note,_=row
         bw=113 if portrait else 136
@@ -192,8 +248,7 @@ def render_board(data, *, portrait=False, clip_frame=None, caption="", temperatu
                             fill=SIGNAL if i==0 else "#23332c")
         _label(d,(left+11,y+10,left+bw-11,y+row_h-12),route,54 if i==0 else 47,
                BG if i==0 else INK,True)
-        modes = data.get("modes", [])
-        kind = modes[i] if i < len(modes) else MODE_LABELS["unknown"]
+        kind = displayed_modes[i] if i < len(displayed_modes) else MODE_LABELS["unknown"]
         if kind not in MODE_LABELS.values():
             kind = MODE_LABELS["unknown"]
         mode_bottom = y + (28 if portrait else 36)
@@ -203,7 +258,7 @@ def render_board(data, *, portrait=False, clip_frame=None, caption="", temperatu
                SIGNAL if i==0 else INK,True,"right")
         _label(d,(end-143,y+row_h-39,end,y+row_h-10),note,18,SOFT,False,"right")
         d.line((left,y+row_h,end,y+row_h),fill=RULE,width=2)
-    if not data["rows"]:
+    if not displayed:
         title={"live":"Пока нет рейсов","stale":"Прогноз устарел","unavailable":"Нет данных о прибытии"}[data["status"]]
         _label(d,(left,top+18,end,top+125),title,47,SIGNAL,True,wrap=True)
         _label(d,(left,top+131,end,top+201),"Время прибытия появится после обновления.",26,SOFT,wrap=True)
@@ -227,11 +282,16 @@ def render_board(data, *, portrait=False, clip_frame=None, caption="", temperatu
             prefix=kind if kind in MODE_LABELS.values() and kind!=MODE_LABELS["unknown"] else "Маршрут"
             text=f"{prefix} {route}. {dest}."
             when=(("Менее минуты" if val=="<1" else f"Через {val} мин") if live else f"По расписанию {val}")
+        elif interval_only:
+            text="Движение по интервалам."
+            when="Не время прибытия автобуса."
         else:
             text="Нет актуального объявления."
             when=""
         _label(d,(sx+25,sy+102,ex-23,ey-74),text,35,INK,True,wrap=True)
         _label(d,(sx+25,ey-66,ex-23,ey-17),when,25,SOFT)
+    if data.get("preliminary"):
+        _label(d,(sx+25,sy+68,ex-23,sy+84),"Календарь не подтверждён",16,SIGNAL,True)
     footer=H-62
     d.line((margin,footer-12,W-margin,footer-12),fill=RULE,width=2)
     brand="FLOYD SYSTEM"

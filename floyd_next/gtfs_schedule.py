@@ -28,6 +28,43 @@ MAX_ZIP = 512 * 1024 * 1024
 MAX_TABLE = 512 * 1024 * 1024
 MAX_ROWS = 6_000_000
 WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+# Private reviewed preview artifacts only. The mirror date is not a verified
+# operational timetable date. Every newly fetched archive must be reviewed again.
+_REVIEWED_ORGP = {"0955e1122bc977d95789d189580300e16d8613ab396ec295af20538b96e6f376": "2026-12-27"}
+_ORGP_PLACEHOLDER = date(2019, 12, 30)
+_PREVIEW_DAYS = 3
+_MAX_WINDOWS = 128
+_ORGP_TYPES = {("3", "bus"): "bus", ("3", "trolley"): "trolleybus", ("0", "tram"): "tram"}
+# ORGP uses these literal passenger restrictions in stop_name even when the
+# stop_times table omits drop_off_type. They are evidence, not a string cleanup.
+_NO_DROPOFF_ORGP = re.compile(r"посадки\s*(?:и|/|-)\s*высадки\s+нет", re.IGNORECASE)
+
+
+@lru_cache(maxsize=2)
+def _archive_digest(key):
+    with open(key[0], "rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def _preview_date(config, key):
+    raw = config.get("preliminary_orgp_calendar")
+    if raw is None:
+        return None
+    if (config.get("provider") != "gtfsschedule:ru:spb" or not isinstance(raw, dict)
+            or set(raw) != {"sha256", "as_of"}):
+        raise ProviderError("Invalid private ORGP review profile")
+    sha, as_of = raw["sha256"], raw["as_of"]
+    if (not isinstance(sha, str) or not re.fullmatch(r"[a-f0-9]{64}", sha)
+            or not isinstance(as_of, str) or _REVIEWED_ORGP.get(sha) != as_of
+            or _archive_digest(key) != sha):
+        raise ProviderError("ORGP calendar workaround requires a reviewed exact archive and date")
+    return date.fromisoformat(as_of)
+
+
+def _route_mode(route, preliminary):
+    if preliminary:
+        return _ORGP_TYPES.get((route["route_type"], route.get("transport_type")), "unknown")
+    return MODES.get(route["route_type"], "unknown")
 
 
 def _archive_key(path):
@@ -149,7 +186,7 @@ def _service_anchor(day, zone):
 
 
 @lru_cache(maxsize=1)
-def _service_index(key, stop_id):
+def _service_index(key, stop_id, preview_date=None):
     """Index the selected stop and metadata once per unchanged source ZIP."""
     with zipfile.ZipFile(key[0]) as archive:
         agency = list(_records(archive, "agency.txt", ("agency_timezone",), cap=5000))
@@ -157,15 +194,27 @@ def _service_index(key, stop_id):
         if len(tz) != 1 or "" in tz:
             raise ProviderError("Expected one agency time zone")
         timezone = ZoneInfo(tz.pop())
+        if preview_date is not None and (timezone.key != "Europe/Moscow" or len(agency) != 1
+                                          or agency[0].get("agency_id") != "orgp"
+                                          or agency[0].get("agency_url") not in ("http://orgp.spb.ru/", "https://orgp.spb.ru/")):
+            raise ProviderError("Not the reviewed ORGP feed structure")
         routes = _index(_records(archive, "routes.txt", ("route_id", "route_type")), "route_id")
         # Headsign is optional in the spec. Preserve 'not specified' instead of guessing.
         trips = _index(_records(archive, "trips.txt", ("trip_id", "route_id", "service_id")), "trip_id")
         calendars = _index(_records(archive, "calendar.txt", ("service_id", "start_date", "end_date", *WEEKDAYS),
                                    optional=True), "service_id")
         rules = {}
+        if preview_date is not None and not calendars:
+            raise ProviderError("ORGP calendar absent")
         for sid, row in calendars.items():
             first, last = _day(row["start_date"]), _day(row["end_date"])
-            if last < first or any(row[k] not in ("0", "1") for k in WEEKDAYS):
+            if any(row[k] not in ("0", "1") for k in WEEKDAYS):
+                raise ProviderError("Invalid GTFS calendar")
+            if preview_date is not None:
+                if last != _ORGP_PLACEHOLDER or last >= first:
+                    raise ProviderError("ORGP special calendar signature changed")
+                last = preview_date + timedelta(days=_PREVIEW_DAYS)
+            elif last < first:
                 raise ProviderError("Invalid GTFS calendar")
             rules[sid] = (first, last, tuple(row[k]=="1" for k in WEEKDAYS))
         exceptions = {}
@@ -177,7 +226,8 @@ def _service_index(key, stop_id):
         spans = [d for first, last, _ in rules.values() for d in (first,last)] + [k[1] for k in exceptions]
         if not spans:
             raise ProviderError("Schedule has no service calendar")
-        coverage = min(spans), max(spans)
+        coverage = ((preview_date, preview_date + timedelta(days=_PREVIEW_DAYS)) if preview_date is not None
+                    else (min(spans), max(spans)))
         info = list(_records(archive, "feed_info.txt", (), optional=True, cap=1000))
         # If feed explicitly declares validity, don't stretch it based on sparse calendars.
         for row in info:
@@ -185,15 +235,41 @@ def _service_index(key, stop_id):
                         min(coverage[1], _day(row["feed_end_date"])) if row.get("feed_end_date") else coverage[1])
         if coverage[0] > coverage[1]:
             raise ProviderError("Invalid feed validity")
-        # Frequency-based service is not an authoritative list of arrivals unless
-        # exact_times and offsets from the origin are explicitly handled. Omit
-        # all frequency templates in this first timetable reader.
-        template_trips = {r["trip_id"] for r in _records(archive, "frequencies.txt", ("trip_id",), optional=True)}
+        # Frequency-based service is not an authoritative list of arrivals.
+        # The private reviewed ORGP profile can display separate service windows;
+        # the generic timetable reader still omits frequency templates.
+        frequency_rows = {}
+        for entry in _records(archive, "frequencies.txt", ("trip_id",), optional=True):
+            frequency_rows.setdefault(entry["trip_id"], []).append(entry)
+        template_trips = set(frequency_rows)
         known_services = set(rules) | {k[0] for k in exceptions}
         selected = []
+        windows = []
         visits = set()
+        first_stops, last_stops = {}, {}
+        needs_terminals = preview_date is not None
+        names = _platforms(key) if needs_terminals else {}
+        passenger_stops = {sid for sid, place in names.items()
+                           if not _NO_DROPOFF_ORGP.search(place["name"])}
         for row in _records(archive, "stop_times.txt", ("trip_id", "arrival_time", "stop_id", "stop_sequence"), cap=MAX_ROWS):
-            if row["stop_id"] != stop_id or row["trip_id"] in template_trips or row.get("pickup_type") == "1":
+            key_trip = row["trip_id"]
+            if needs_terminals:
+                seq = _sequence(row["stop_sequence"])
+                origin = first_stops.get(key_trip)
+                endpoint = last_stops.get(key_trip)
+                if origin is None or seq < origin[0]:
+                    first_stops[key_trip] = (seq, row.get("departure_time"), row["stop_id"])
+                elif seq == origin[0] and (origin[1] != row.get("departure_time") or origin[2] != row["stop_id"]):
+                    first_stops[key_trip] = (seq, None, None)
+                if (row["stop_id"] in passenger_stops and
+                        row.get("drop_off_type", "") in ("", "0", "2", "3")):
+                    if endpoint is None or seq > endpoint[0]:
+                        last_stops[key_trip] = (seq, row["stop_id"])
+                    elif seq == endpoint[0] and endpoint[1] != row["stop_id"]:
+                        last_stops[key_trip] = (seq, None)
+            if row["stop_id"] != stop_id or row.get("pickup_type") == "1":
+                continue
+            if key_trip in template_trips and preview_date is None:
                 continue
             if not row["arrival_time"]:
                 continue  # Never manufacture missing arrival times.
@@ -218,9 +294,45 @@ def _service_index(key, stop_id):
                 raise ProviderError("Too many stop-specific scheduled visits")
             selected.append((trip_id, seq, sid, _seconds(row["arrival_time"]),
                              _text(route.get("route_short_name") or route.get("route_long_name")),
-                             _text(row.get("stop_headsign") or trip.get("trip_headsign") or "Направление не указано"),
-                             MODES.get(route["route_type"], "unknown"),approximate))
-    return timezone, rules, exceptions, coverage, selected
+                             row.get("stop_headsign") or trip.get("trip_headsign"),
+                             _route_mode(route, preview_date is not None), approximate))
+    fixed = []
+    for trip_id, seq, sid, seconds, route, headsign, mode, approximate in selected:
+        # Do not advertise terminal garage/turnaround positions to passengers.
+        # Prefer an explicit useful headsign, or the last later eligible stop.
+        # Never change route, arrival time, frequency, or trip identity.
+        if needs_terminals and (not headsign or _NO_DROPOFF_ORGP.search(headsign)):
+            end_seq, terminal = last_stops.get(trip_id, (None, None))
+            headsign = names.get(terminal, {}).get("name") if end_seq is not None and end_seq >= seq else None
+        dest = _text(headsign or "Направление не указано")
+        if trip_id not in template_trips:
+            fixed.append((trip_id, seq, sid, seconds, route, dest, mode, approximate))
+            continue
+        origin = first_stops.get(trip_id)
+        if not origin or not origin[1] or origin[2] is None:
+            continue
+        try:
+            offset = seconds - _seconds(origin[1])
+            if offset < 0:
+                continue
+            for freq in frequency_rows[trip_id]:
+                # exact_times=0 is a published service window, not precise
+                # departures. There is deliberately no arithmetic producing
+                # individual vehicle arrival times here.
+                if freq.get("exact_times") not in ("", "0", None):
+                    continue
+                start = _seconds(freq["start_time"])
+                finish = _seconds(freq["end_time"])
+                headway = int(freq["headway_secs"])
+                if (start >= finish or not 1 <= headway <= 86400
+                        or freq["headway_secs"] != str(headway)):
+                    continue
+                windows.append((sid, start+offset, finish+offset, route, dest, mode, headway))
+        except (ValueError, KeyError, TypeError):
+            continue  # Unusable frequency template is not an ETA.
+        if len(windows) > 250_000:
+            raise ProviderError("Too many stop-specific interval templates")
+    return timezone, rules, exceptions, coverage, fixed, windows
 
 
 def _runs(sid, day, rules, exceptions):
@@ -248,7 +360,13 @@ def fetch_snapshot(config, now):
     horizon = config.get("horizon_hours", 6)
     if type(horizon) is not int or not 1 <= horizon <= 24:
         raise ProviderError("Schedule horizon must be 1..24 hours")
-    zone, rules, exceptions, coverage, visits = _service_index(key, stop_id)
+    preview_date = _preview_date(config, key)
+    if preview_date is not None and horizon > 6:
+        raise ProviderError("Private ORGP preview horizon cannot exceed six hours")
+    zone = ZoneInfo("Europe/Moscow") if preview_date is not None else None
+    if zone is not None and not preview_date <= datetime.fromtimestamp(now,zone).date() <= preview_date+timedelta(days=_PREVIEW_DAYS):
+        raise ProviderError("ORGP preview expires three days after the reviewed snapshot")
+    zone, rules, exceptions, coverage, visits, intervals = _service_index(key, stop_id, preview_date)
     if config.get("timezone", zone.key) != zone.key:
         raise ProviderError("Configured timezone disagrees with agency timezone")
     today = datetime.fromtimestamp(now, zone).date()
@@ -256,7 +374,12 @@ def fetch_snapshot(config, now):
     if not coverage[0] <= today <= coverage[1]+timedelta(days=2):
         raise ProviderError("Schedule outside its published service dates")
     until = now + horizon * 3600
+    boundary = None
+    if preview_date is not None:
+        boundary = _service_anchor(coverage[1]+timedelta(days=1), zone)
+        until = min(until, boundary-1)
     trips = []
+    window_rows = set()
     valid_future = today <= coverage[1]
     for delta in (-3, -2, -1, 0, 1, 2):
         day = today+timedelta(days=delta)
@@ -276,14 +399,41 @@ def fetch_snapshot(config, now):
             trips.append({"trip_id": "schedule:" + hashlib.sha256(raw_id).hexdigest()[:32],
                           "route": route, "destination": headsign, "mode": mode,
                           "arrival_at": eta, "scheduled_at": eta, "realtime": False,
-                          **({"schedule_approximate":True} if approximate else {})})
+                          **({"schedule_approximate":True} if approximate or preview_date is not None else {})})
+        if preview_date is not None:
+            for sid, start, end, route, headsign, mode, headway in intervals:
+                start_at, end_at = anchor+start, min(anchor+end, boundary)
+                if now >= end_at or start_at > until or start_at >= end_at:
+                    continue
+                if sid not in active:
+                    active[sid] = _runs(sid, day, rules, exceptions)
+                if active[sid]:
+                    window_rows.add((route, headsign, mode, headway, start_at, end_at))
     if not valid_future and not trips:
         raise ProviderError("Schedule expired; no remaining overnight trips")
     trips.sort(key=lambda row: (row["arrival_at"], row["trip_id"]))
     # Retain only the earliest displayable rows; never duplicate or synthesize.
-    return {"stop_id": stop_id, "stop_name": stop["name"], "source": provider,
-            "attribution": credit + " · расписание, не прогноз",
-            "observed_at": now, "arrivals": trips[:MAX_ARRIVALS]}
+    result = {"stop_id": stop_id, "stop_name": stop["name"], "source": provider,
+              "attribution": credit + " · расписание, не прогноз",
+              "observed_at": now, "arrivals": trips[:MAX_ARRIVALS]}
+    if preview_date is not None:
+        # Combine overlapping windows with the same group/headway. Different
+        # template trip offsets can overlap; display one interval rather than
+        # pretending they are different vehicles or twice the frequency.
+        merged = []
+        for route, dest, mode, headway, start, end in sorted(window_rows):
+            identity = (route,dest,mode,headway)
+            if merged and merged[-1][:4] == identity and merged[-1][5] >= start:
+                merged[-1] = (*identity, merged[-1][4], max(end,merged[-1][5]))
+            else:
+                merged.append((*identity,start,end))
+        merged.sort(key=lambda r: (r[4],r[0],r[1],r[3],r[5]))
+        result["attribution"] = _text(credit, 440) + " · предварительное расписание · календарь не подтверждён"
+        result["frequency_windows"] = [
+            {"route": route,"destination": dest,"mode": mode,"window_start": start,"window_end": end,
+             "headway_secs": headway,"calendar_unverified":True,"source":provider}
+            for route,dest,mode,headway,start,end in merged[:_MAX_WINDOWS]]
+    return result
 
 
 def main():

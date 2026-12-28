@@ -13,6 +13,7 @@ temp_files/
 
 # Local Next deployment; never commit live snapshots or private config.
 .floyd-state/
+.floyd-state-spb/
 floyd-next.local.json
 
 .floyd-announcements/

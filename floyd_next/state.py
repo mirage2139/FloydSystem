@@ -73,8 +73,30 @@ def _snapshot(data, stop_id, now):
     source, attribution = (data.get(k, "") for k in ("source", "attribution"))
     if not all(s == "" or _text(s, 512) for s in (source, attribution)):
         return None
+    windows=data.get("frequency_windows",[])
+    if not isinstance(windows,list) or len(windows)>128 or (windows and not source.startswith("gtfsschedule:")):
+        return None
+    frequencies, keys=[],set()
+    for window in windows:
+        if not isinstance(window,dict):
+            return None
+        route,destination,mode,start,end,headway,uncertain=(window.get(k) for k in (
+            "route","destination","mode","window_start","window_end","headway_secs","calendar_unverified"))
+        if not (_text(route) and _text(destination) and _timestamp(start) and _timestamp(end)
+                and start < end <= start+72*3600 and type(headway) is int and 1<=headway<=86400
+                and type(uncertain) is bool):
+            return None
+        mode=normalized_mode(mode)
+        key=(route,destination,mode,start,end,headway,uncertain)
+        if key in keys:
+            continue
+        keys.add(key)
+        frequencies.append({"route":route,"destination":destination,"mode":mode,"window_start":start,
+                            "window_end":end,"headway_secs":headway,"calendar_unverified":uncertain})
+    frequencies.sort(key=lambda r:(r["window_start"],r["route"],r["destination"],r["headway_secs"]))
     return {"stop_id": stop_id, "stop_name": name, "observed_at": obs,
-            "source": source, "attribution": attribution, "arrivals": arrivals}
+            "source": source, "attribution": attribution, "arrivals": arrivals,
+            **({"frequency_windows":frequencies} if frequencies else {})}
 
 
 def _history(previous, now):
@@ -143,6 +165,9 @@ def update_state(previous: dict | None, snapshot: dict | None, *,
     state.update(stop_name=chosen["stop_name"], observed_at=obs,
                  source=chosen["source"], attribution=chosen["attribution"],
                  status="live" if live else "stale", arrivals=rows)
+    windows=[w for w in chosen.get("frequency_windows",[]) if w["window_end"]>now]
+    if windows:
+        state["frequency_windows"]=windows
     if not live or (old and obs == old["observed_at"]):
         return state
     state["announcements"] = _new_announcements(rows, history, now)
@@ -167,7 +192,7 @@ def read_state(path: Path) -> dict | None:
             and isinstance(data.get("announcements"), list)):
         return None
     if status == "unavailable":
-        if data.get("observed_at") is not None or data.get("arrivals") != []:
+        if data.get("observed_at") is not None or data.get("arrivals") != [] or data.get("frequency_windows"):
             return None
     elif _snapshot(data, stop, now) is None:
         return None
