@@ -53,7 +53,7 @@ class DashboardTests(unittest.TestCase):
         self.assertNotIn("2 мин", html)
 
     def test_invalid_times_and_unknown_status_fail_closed(self):
-        for changes in ({"observed_at": None}, {"observed_at": NOW+10},
+        for changes in ({"observed_at": None}, {"observed_at": NOW+16},
                         {"observed_at": True}, {"status": "unknown"},
                         {"status": "unavailable"}):
             with self.subTest(changes=changes):
@@ -73,6 +73,50 @@ class DashboardTests(unittest.TestCase):
         for label in ("<b>Тест</b>", "NaN-route", "bool-route", "long-route", "<script"):
             self.assertNotIn(label, html)
 
+    def test_fifteen_second_clock_tolerance(self):
+        for skew in (-10, 0, 15):
+            with self.subTest(skew=skew):
+                html = dashboard.render_dashboard([station(observed_at=NOW+skew,
+                                                            checked_at=NOW+skew)], NOW)
+                self.assertIn("Актуально", html)
+                self.assertIn("Проверка:", html)
+        self.assertIn("Нет данных", dashboard.render_dashboard([station(observed_at=NOW+16)], NOW))
+
+    def test_stale_snapshot_displays_absolute_times_only(self):
+        events = [{"kind":"arriving","trip_id":"hidden","route":"Т1",
+                   "destination":"Тестовый парк","arrival_at":NOW + 61}]
+        older = station(status="stale", announcements=events, arrivals=[
+            {"route":"Т1","destination":"Тестовый парк","arrival_at":NOW+61,"realtime":True},
+            {"route":"Т2","destination":"Остановочный парк","arrival_at":NOW-5}
+        ])
+        html = dashboard.render_dashboard([older], NOW)
+        for label in ("Последний сохранённый снимок", "не текущий прогноз",
+                      "01.01.2025 00:01:01 UTC", "31.12.2024 23:59:55 UTC",
+                      "Тестовый парк", "Остановочный парк"):
+            self.assertIn(label,html)
+        for label in ("2 мин","Сейчас","Ближайшие прибытия","Прибывает:"):
+            self.assertNotIn(label,html)
+        self.assertIn('href="/"',html)
+        self.assertNotIn('http-equiv="refresh"', html)
+
+    def test_read_larger_real_state_and_aggregate_budget(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            for i in range(3):
+                (directory/f"{i}.json").write_text(json.dumps(station(
+                    stop_id=f"test-{i}", announced="x" * (100 * 1024))), encoding="utf-8")
+            states, partial = dashboard._read_states(directory)
+            self.assertEqual(len(states),3)
+            self.assertFalse(partial)
+            self.assertNotIn("x"*100, dashboard.render_dashboard(states,NOW))
+            # The implementation budget defaults are separate from fixture size.
+            self.assertEqual(dashboard._MAX_BYTES,2*1024*1024)
+            self.assertEqual(dashboard._MAX_TOTAL_BYTES,32*1024*1024)
+            with mock.patch.object(dashboard, "_MAX_TOTAL_BYTES", 220*1024):
+                states, partial = dashboard._read_states(directory)
+                self.assertEqual(len(states),2)
+                self.assertTrue(partial)
+
     def test_announcements_current_only_and_label_origin(self):
         arrivals = [
             {"route":"55А", "destination":"Вокзал", "arrival_at":NOW + 20, "realtime":True},
@@ -90,6 +134,16 @@ class DashboardTests(unittest.TestCase):
         for label in ("UNTRUSTED EVENT","hidden-event","<audio"):
             self.assertNotIn(label,html)
         self.assertNotIn("Прибывает: 55А",dashboard.render_dashboard([s], NOW + 180))
+
+    def test_foli_static_attribution_links_only_for_known_source(self):
+        exact = "© Föli / CC BY 4.0"
+        html = dashboard.render_dashboard([station(source="foli", attribution=exact)], NOW)
+        for link in ("https://data.foli.fi/", "https://creativecommons.org/licenses/by/4.0/"):
+            self.assertIn(f'href="{link}"',html)
+        for s in (station(source="other", attribution=exact),
+                  station(source="foli", attribution="https://invalid.example/")):
+            html = dashboard.render_dashboard([s],NOW)
+            self.assertNotIn('href="https://',html)
 
     def test_oversized_state_skipped_without_guessing(self):
         with tempfile.TemporaryDirectory() as tmp:
