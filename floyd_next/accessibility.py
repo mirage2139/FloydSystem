@@ -132,34 +132,75 @@ def _synthesize(stage, lang, phrase):
     return "failed", None
 
 
+def _read_manifest(path):
+    path = Path(path)
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("not a manifest file")
+    with path.open("rb") as src:
+        content = src.read(MAX_MANIFEST_BYTES + 1)
+    if len(content) > MAX_MANIFEST_BYTES:
+        raise ValueError("manifest too large")
+    data = json.loads(content)
+    if (not isinstance(data, dict) or type(data.get("version")) is not int or
+            data["version"] != 1 or not isinstance(data.get("entries"), list) or
+            len(data["entries"]) > 256):
+        raise ValueError("unsupported manifest")
+    return path.parent.resolve(), data
+
+
+def _index_entries(data):
+    entries = {}
+    for item in data["entries"]:
+        if not isinstance(item, dict):
+            raise ValueError("invalid media entry")
+        key = tuple(item.get(k) for k in ("language", "phrase", "route", "destination", "kind"))
+        if not (all(_text(x, 1024) for x in key) and key[0] in _LANGUAGE_VOICES and
+                key[4] in ("approaching", "arriving") and key not in entries):
+            raise ValueError("ambiguous or invalid media entry")
+        entries[key] = item
+    return entries
+
+
 def _manifest(path):
     if path is None:
         return None, None, "not_configured"
     try:
-        path = Path(path)
-        if path.is_symlink() or not path.is_file():
-            raise ValueError("not a manifest file")
-        with path.open("rb") as src:
-            content = src.read(MAX_MANIFEST_BYTES + 1)
-        if len(content) > MAX_MANIFEST_BYTES:
-            raise ValueError("manifest too large")
-        data = json.loads(content)
-        if (not isinstance(data, dict) or type(data.get("version")) is not int or
-                data["version"] != 1 or not isinstance(data.get("entries"), list) or
-                len(data["entries"]) > 256):
-            raise ValueError("unsupported manifest")
-        entries = {}
-        for item in data["entries"]:
-            if not isinstance(item, dict):
-                raise ValueError("invalid media entry")
-            key = tuple(item.get(k) for k in ("language", "phrase", "route", "destination", "kind"))
-            if not (all(_text(x, 1024) for x in key) and key[0] in _LANGUAGE_VOICES and
-                    key[4] in ("approaching", "arriving") and key not in entries):
-                raise ValueError("ambiguous or invalid media entry")
-            entries[key] = item
-        return path.parent.resolve(), entries, "not_available"
+        root, data = _read_manifest(path)
+        return root, _index_entries(data), "not_available"
     except (OSError, ValueError, UnicodeError, RecursionError):
         return None, None, "manifest_invalid"
+
+
+def _local_video(root, entry):
+    """Approved local video in a trusted, operator-controlled pack."""
+    if not entry or entry.get("approved") is not True or not _text(entry.get("license"), 512):
+        return None
+    relative = entry.get("video")
+    if not _text(relative, 512) or "\\" in relative or ":" in relative:
+        return None
+    p = Path(relative)
+    extension = p.suffix.lower()
+    if p.is_absolute() or ".." in p.parts or extension not in (".mp4", ".webm"):
+        return None
+    source = root
+    for part in p.parts:
+        source /= part
+        if source.is_symlink():
+            return None
+    try:
+        if not source.resolve(strict=True).is_relative_to(root):
+            return None
+        info = source.stat()
+        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= MAX_VIDEO_BYTES:
+            return None
+        with source.open("rb") as media:
+            header = media.read(12)
+        if (extension == ".mp4" and header[4:8] != b"ftyp") or (
+                extension == ".webm" and header[:4] != b"\x1a\x45\xdf\xa3"):
+            return None
+        return source
+    except (OSError, ValueError, RuntimeError):
+        return None
 
 
 def _copy_sign(stage, lang, phrase, event, manifest):
@@ -167,36 +208,15 @@ def _copy_sign(stage, lang, phrase, event, manifest):
     if entries is None:
         return default_status, None, None
     entry = entries.get((lang, phrase, event["route"], event["destination"], event["kind"]))
-    if not entry or entry.get("approved") is not True or not _text(entry.get("license"), 512):
+    source = _local_video(root, entry)
+    if source is None:
         return "not_available", None, None
-    relative = entry.get("video")
-    if not _text(relative, 512) or "\\" in relative or ":" in relative:
-        return "not_available", None, None
-    p = Path(relative)
-    extension = p.suffix.lower()
-    if p.is_absolute() or ".." in p.parts or extension not in (".mp4", ".webm"):
-        return "not_available", None, None
-    source = root
-    for part in p.parts:
-        source /= part
-        if source.is_symlink():
-            return "not_available", None, None
-    target = stage / (lang + "-sign" + extension)
+    target = stage / (lang + "-sign" + source.suffix.lower())
     try:
-        if not source.resolve(strict=True).is_relative_to(root):
-            return "not_available", None, None
         info = source.stat()
-        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= MAX_VIDEO_BYTES:
-            return "not_available", None, None
         with source.open("rb") as media:
-            header = media.read(12)
-            if (extension == ".mp4" and header[4:8] != b"ftyp") or (
-                    extension == ".webm" and header[:4] != b"\x1a\x45\xdf\xa3"):
-                return "not_available", None, None
-            # This is a bounded copy of operator-reviewed media, not video decoding.
-            total = len(header)
+            total = 0
             with target.open("xb") as dest:
-                dest.write(header)
                 while block := media.read(256 * 1024):
                     total += len(block)
                     if total > MAX_VIDEO_BYTES:

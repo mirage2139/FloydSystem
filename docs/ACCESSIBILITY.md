@@ -1,8 +1,8 @@
 # Local accessible announcements
 
-FloydSystem Next can export announcement artifacts for a stop board. It never
-plays a sound, sends anything over a network, or controls a speaker or a video
-screen. The display operator decides how to present the generated files.
+FloydSystem Next can export announcement artifacts for a stop board. The exporter never
+plays a sound, sends anything over a network, or controls a speaker. A separate
+passenger display can select an approved local video while its arrival is current.
 No legacy recording or gesture video is downloaded, generated, or reused.
 
 ## Event and file contract
@@ -112,3 +112,49 @@ rejection, missing/failed TTS, safe argument handling and manifest rejection.
 The WAV engine tests mock the process. A separate local real-engine smoke test
 is appropriate when a suitable engine is present; it is not required for
 normal tests.
+
+## Passenger display: original route videos
+
+The original 2025 Kivy display used a **looping Video** and pre-rendered the
+sequence transport + route number + nearby into one clip. In the archived
+[FloydNV graph directory](https://github.com/mirage2139/FloydNV/tree/7e00733e0cc64a65d2f61407e2ba8f8b75543005/graph),
+`foz.mp4`, `nth.mp4` and `twnth.mp4` are the original files for routes 40,
+93 and 293 (digit encoding in `util.change_name`). The legacy code used
+dictionary clips from Surdo24. The historical repository is evidence of the
+implementation, not a licence; inspect and clear your own complete local
+movie, its actual meaning and its display rights before enabling it. Original
+media are not downloaded, regenerated or bundled here.
+
+Use v1 `entries` to match a reviewed whole announcement including destination
+and timing. A legacy movie usually conveys less: do **not** declare that it
+signs the current direction or exact ETA. An optional `route_clips` array binds
+a complete, locally reviewed route-only recording to the actual stop, feed
+source and current announcement phase; it carries its own faithful caption.
+Example template (intentionally disabled until the operator supplies real values):
+
+```json
+{
+  "version": 1,
+  "entries": [],
+  "route_clips": [{
+    "language": "ru", "sign_language": "РЖЯ",
+    "source": "ACTUAL_SOURCE", "stop_id": "ACTUAL_STOP",
+    "route": "40", "kind": "approaching", "video": "graph/foz.mp4",
+    "caption": "Маршрут 40 рядом с остановкой.",
+    "license": "", "approved": false
+  }]
+}
+```
+
+The example caption is illustrative, not a certified transcription. Place the
+manifest alongside your `graph/` directory, replace its source/stop with the
+actual feed values and have the recording, caption and use reviewed. Make a
+separate `arriving` mapping only if the clip accurately fits that phase too.
+The sign-language name is an explicit pack field, not inferred from the
+spoken announcement language. Keep directory ownership with the operator; no
+client-supplied paths. Select only the nearest upcoming arrival, not a
+different line because a video exists for it. Never replay a departed,
+scheduled-only or stale arrival. With no valid match, keep the correct route
+and destination visible in text and do not play an unrelated clip.
+
+[Disabled manifest template for the three archived routes](../examples/legacy-route-signs.example.json).
