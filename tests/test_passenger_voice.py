@@ -108,3 +108,44 @@ class VoiceTests(unittest.TestCase):
             self.voice.tick(state(),NOW)
         self.assertTrue(self.voice.muted)
         self.assertEqual(self.calls,[])
+
+    def test_slow_driver_does_not_block_or_overlap_on_cancel(self):
+        class SlowExit(Proc):
+            def __init__(self):
+                super().__init__()
+                self.kills = 0
+            def kill(self):
+                self.kills += 1
+            def wait(self, timeout=None):
+                raise AssertionError("must not wait in the GUI thread")
+        def play(engine, lang, phrase, volume):
+            self.calls.append(lang)
+            return SlowExit()
+        self.voice.play = play
+        s = state(90)
+        self.voice.tick(s, NOW)
+        child = self.voice.proc
+        newer = state(55, now=NOW+35, previous=s)
+        self.voice.tick(newer, NOW+35)
+        self.voice.tick(newer, NOW+36)
+        self.assertEqual((child.kills, self.calls), (1, ["ru"]))
+        child.status = -9
+        self.voice.tick(newer, NOW+37)
+        self.assertEqual(self.calls, ["ru","ru"])
+        self.voice.proc.status = 0
+
+    def test_failed_cancel_keeps_visual_loop_usable(self):
+        self.voice.tick(state(), NOW)
+        with patch.object(self.voice.proc, "kill", side_effect=OSError("test")):
+            self.voice.tick(None, NOW+1)
+            self.voice.tick(None, NOW+2)
+        self.assertTrue(self.voice.muted)
+        self.voice.tick(None, NOW+3)
+        self.assertIsNone(self.voice.proc)
+
+    def test_countdown_without_new_poll_event_does_not_synthesize_new_phase(self):
+        s = state(65)
+        self.voice.tick(s, NOW)
+        self.voice.tick(s, NOW+10)
+        self.assertIsNone(self.voice.proc)
+        self.assertEqual(len(self.calls), 1)

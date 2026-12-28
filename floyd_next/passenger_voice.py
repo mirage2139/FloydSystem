@@ -12,6 +12,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 
 from .accessibility import _valid_events, format_announcement
@@ -71,7 +72,6 @@ def speak(engine, lang, phrase, volume):
     try:
         # The validated phrase is short. Use a thread for the pipe: even on a
         # small Windows pipe or unresponsive engine Tk must never block on a write.
-        import threading
         def feed():
             try:
                 with process.stdin as stream:
@@ -81,7 +81,8 @@ def speak(engine, lang, phrase, volume):
         threading.Thread(target=feed, daemon=True).start()
     except Exception:
         process.kill()
-        process.wait()
+        # Do not synchronously wait for a wedged local audio driver in the GUI.
+        process.poll()
         raise
     return process
 
@@ -95,25 +96,39 @@ class Voice:
         self.proc = self.current = None
         self.deadline = 0.0
         self.muted = False
+        self.stopping = False
 
     def _cancel(self):
-        proc, self.proc, self.current = self.proc, None, None
+        """Reap if ready; do not wait on a sound driver from the Tk thread."""
+        proc = self.proc
         if proc is not None and proc.poll() is None:
-            try:
-                proc.kill()
-                proc.wait(timeout=1)
-            except ProcessLookupError:
-                pass
+            if not self.stopping:
+                try:
+                    proc.kill()
+                except ProcessLookupError:
+                    pass
+                self.stopping = True
+            if proc.poll() is None:
+                return False
+        self.proc = self.current = None
+        self.stopping = False
+        return True
 
     def tick(self, state, now, stale_after=120):
-        if self.muted:
-            return
         try:
-            self._tick(state, now, stale_after)
+            if self.muted:
+                # A non-blocking cancel may need a later tick to reap the child.
+                self._cancel()
+            else:
+                self._tick(state, now, stale_after)
         except (sqlite3.Error, OSError, subprocess.SubprocessError) as err:
+            if not self.muted:
+                print(f"FloydSystem: speech paused ({type(err).__name__}); visual board remains active.", file=sys.stderr)
             self.muted = True
-            self._cancel()
-            print(f"FloydSystem: speech paused ({type(err).__name__}); visual board remains active.", file=sys.stderr)
+            try:
+                self._cancel()
+            except (OSError, subprocess.SubprocessError):
+                pass
 
     def _tick(self, state, now, stale_after):
         live = _live(state, self.stop, now, stale_after)
@@ -132,17 +147,22 @@ class Voice:
                     self.pending.setdefault(key, list(self.languages))
         if self.proc is not None:
             status = self.proc.poll()
-            if self.current not in rows or time.monotonic() >= self.deadline:
-                self._cancel()
+            if self.stopping or self.current not in rows or time.monotonic() >= self.deadline:
+                if not self._cancel():
+                    return  # Do not overlap a replacement with a still-exiting process.
             elif status is None:
                 return
             elif status:
                 raise OSError("speech engine failed")
             else:
                 self.proc = self.current = None
+        checks = 0
         for key in sorted(self.pending, key=lambda k: (rows[k]["arrival_at"], k)):
             langs = self.pending[key]
             while langs:
+                if checks >= 8:
+                    return  # Bound SQLite work per frame after a busy-board restart.
+                checks += 1
                 lang = langs.pop(0)
                 if not self.ledger.claim(key, lang, now):
                     continue
@@ -153,7 +173,10 @@ class Voice:
 
     def close(self):
         try:
-            self._cancel()
+            if not self._cancel():
+                threading.Thread(target=self.proc.wait, daemon=True).start()
+        except (OSError, subprocess.SubprocessError):
+            pass
         finally:
             self.ledger.close()
 
