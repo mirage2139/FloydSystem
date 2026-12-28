@@ -1,48 +1,36 @@
-import os
-import sys
 from moviepy.editor import *
-from converter import Converter
-import imageio
-'''def convert(word):
-    print(word)
-    videoClip = VideoFileClip(f"temp_files\\videos\\{word}.mp4")
-    videoClip.write_gif(f"temp_files\\gifs\\{word}.gif")
-    if os.path.exists(f"temp_files\\gifs\\nah.gif") != True:
-        videoClip = VideoFileClip("temp_files\\videos\\nah.mp4")
-        videoClip.write_gif("temp_files\\gifs\\nah.gif")
-    if os.path.exists(f"temp_files\\gifs\\trans.gif") != True:
-        videoClip = VideoFileClip("temp_files\\videos\\trans.mp4")
-        videoClip.write_gif("temp_files\\gifs\\trans.gif")
-    if os.path.exists(f"temp_files\\gifs\\near.gif") != True:
-        videoClip = VideoFileClip("temp_files\\videos\\near.mp4")
-        videoClip.write_gif("temp_files\\gifs\\near.gif")
+import numpy
+import cv2
+import glob
+from PIL import Image
 '''
-def merge(gif):
-    gif_paths = ["temp_files\\videos\\trans.mp4", f"temp_files\\videos\\{gif}.mp4", "temp_files\\videos\\nah.mp4", "temp_files\\videos\\near.mp4"]  # Список изображени
-    g1 = VideoFileClip(gif_paths[0])
-    g2 = VideoFileClip(gif_paths[1])
-    g3 = VideoFileClip(gif_paths[2])
-    g4 = VideoFileClip(gif_paths[3])
-    video = concatenate_videoclips([g1,g2,g3,g4], method="compose")
-    video.write_videofile(f"temp_files\\videos\\{gif}.mp4")
-
-'''inputpath = f"temp_files\\videos\\{gif}.mp4"
-    
-    outputpath = f"graph\\{gif}.gif"
-    print("converting\r\n\t{0}\r\nto\r\n\t{1}".format(inputpath, outputpath))
-
-    reader = imageio.get_reader(inputpath)
-    fps = reader.get_meta_data()['fps']
-
-    writer = imageio.get_writer(outputpath, fps=fps)
-    for i,im in enumerate(reader):
-        sys.stdout.write("\rframe {0}".format(i))
-        sys.stdout.flush()
-        writer.append_data(im)
-    print("\r\nFinalizing...")
-    writer.close()
-    print("Done.")
+def convert(gif):
+    images = glob.glob(f"temp_files//frames//*.jpg")
+    images.sort()
+    frames = [Image.open(image) for image in images]
+    frame_one = frames[0]
+    frame_one.save(f"graph\\{gif}.gif", format="GIF", append_images=frames,
+                   save_all=True, loop=0)
+    for filename in os.listdir(f"temp_files//frames"):
+        file_path = os.path.join(f"temp_files//frames", filename)
+        try:
+            if os.path.isfile(file_path):
+                os.remove(file_path)
+        except Exception as e:
+            print(f'Error. {e}')
+def convert_mp4_to_jpgs(gif):
+    inputpath = f"temp_files\\videos\\{gif}.mp4"
+    video_capture = cv2.VideoCapture(inputpath)
+    still_reading, image = video_capture.read()
+    frame_count = 0
+    while still_reading:
+        cv2.imwrite(f"temp_files//frames//frame_{frame_count:03d}.jpg", image)
+        # read next image
+        still_reading, image = video_capture.read()
+        frame_count += 1
+    convert(gif)
 '''
+
 def change_name(word):
     fullword = ""
     for let in word:
@@ -68,3 +56,23 @@ def change_name(word):
             fullword += 'n'
     return fullword
 
+def merge(gif):
+    gif_paths = ["temp_files\\videos\\trans.mp4", f"temp_files\\videos\\{gif}.mp4", "temp_files\\videos\\nah.mp4", "temp_files\\videos\\near.mp4"]  # Список изображени
+    g1 = VideoFileClip(gif_paths[0])
+    g2 = VideoFileClip(gif_paths[1])
+    g3 = VideoFileClip(gif_paths[2])
+    g4 = VideoFileClip(gif_paths[3])
+    video = concatenate_videoclips([g1,g2,g3,g4], method="compose")
+    video.write_videofile(f"graph\\{gif}.mp4")
+    #convert_mp4_to_jpgs(gif)
+def merge_bus_syms(nums):
+    gifs = []
+    gif_n = ""
+    vfc = []
+    for x in nums:
+        gifs.append(f"temp_files\\videos\\{change_name(str(x))}.mp4")
+        gif_n += change_name(str(x))
+    for x in range(len(gifs)):
+        vfc.append(VideoFileClip(gifs[x]))
+    video = concatenate_videoclips(vfc, method = "compose")
+    video.write_videofile(f"temp_files\\videos\\{gif_n}.mp4")

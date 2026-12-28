@@ -31,8 +31,10 @@
                 id: list_label
                 text: ""
                 markup: True
-	        Image:
+	        Video:
 	            id: gif
+	            options: {'eos': 'loop'}
+                on_kv_post: self.state = 'play'
 	            size_hint: 1, 1
 
         #Правый блок где отображается ближайший автобус и карта

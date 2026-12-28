@@ -1,0 +1,2 @@
+Название публичной остановки
+https://example.invalid/replace-with-public-stop-url

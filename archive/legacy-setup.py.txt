@@ -1,0 +1,8 @@
+import os
+print("Welcome to libraries installator for project Floyd software")
+libs = ["kivymd", "kivy", "requests", "lxml", "schedule", "fake_useragent", "bs4","gtts", "opencv-python", "glob", "pillow", "openmeteo_requests"]
+for x in libs:
+    print(f"Downloading {x}")
+    os.system(f"python -m pip install {x}")
+print("Done!")
+input()

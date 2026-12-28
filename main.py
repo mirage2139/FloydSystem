@@ -1,31 +1,15 @@
-'''
-Code plan:
-
-Нейросеть для видеонаблюдения (сторонняя утилита) и видеонаблюдение В СЛЕДУЮЩЕЙ ЖИЗНИ
-Сайт для просмотра камер В СЛЕДУЮЩЕЙ ЖИЗНИ
-Поиск URL остановки по координатам
-Поиск улицы по координатам
-Прокси 
-Погода GOTOVO
-TG Api Audio +GOTOVO
-Получение видео через реквесты готово
-Монтаж гифок 
-Обновление получения данных
-Completed (fix timer) - Обновление интерфейса GOTOVO
-
-
-Mirage
-tg - @aio2139
-'''
+"""Архивный прототип информационного табло FloydSystem (редакция FloydNV)."""
 
 
 #Импорт сторонних утилит
 
 #Утилиты системы
-import util #Адаптация названия файлов + Работа над анимациями
+import util #Адаптация converter названия файлов + Работа над анимациями
 #import get_location #Получение локации
 
 #Графический фреймворк
+import urllib
+import threading
 import kivy
 import kivymd
 from kivy.uix.video import Video
@@ -60,26 +44,21 @@ import threading
 
 #Глобальные переменные
 get_location = False
-#videoget = requests.get("https://rasa-test.surdo24.ru/dict/signs?search=&page=1")
+videoget = requests.get("https://rasa-test.surdo24.ru/dict/signs?search=&page=1")
 current_temperature_2m, current_relative_humidity_2m, current_weather, current_wind_speed_10m = 0,0,0,0
-REMOTE_SERVER = "18.192.94.96"
-
-def is_connected(hostname):
-  try:
-    host = socket.gethostbyname(hostname)
-    s = socket.create_connection((host, 80), 2)
-    s.close()
-    return True
-  except Exception:
-      pass
-  return False
-
 
 
 #Проверка надобности получения координат остановки
 if get_location == False:
-    street = "Малая Морская улица, 7, Санкт-Петербург" #Улица, отображаемая на карте в интерфейсе
-    parse_url = "https://yandex.ru/maps/2/saint-petersburg/stops/stop__10075076/?indoorLevel=1&ll=30.316053%2C59.935873&tab=overview&z=17.26" #URL остановки в Y.Maps
+    try:
+        with open ("info\data.txt", "r", encoding = "utf-8") as f:
+            lines = f.readlines()
+            f.close()
+        street = lines[0][0:len(lines[0])-1]
+        pu = lines[1]
+        print(street, pu)
+    except Exception as e:
+        exit()
 #else:
 #    get_location.main()
     
@@ -94,16 +73,57 @@ headers = {'User-Agent': randomheaders}
 # Работа с графикой
 Window.fullscreen = 'auto'
 
+
+
+
+KV = '''
+MDScreen:
+  MDLabel:
+    font_size: 250
+    text:"wifi_off"
+    theme_font_name: "Custom"
+    font_name: "MaterialSymbols"
+    orientation: 'horizontal'
+    padding: (800,0,0,200)
+  MDLabel:
+    font_size: 50
+    text:"Нет подключения к сети"
+    orientation: 'horizontal'
+    padding: (650,50,0,0)
+          '''
+class Example(MDApp):
+    def upd(self, *args):
+        internet = False
+        while not internet:
+            print("Checking...")
+            try:
+                urllib.request.urlopen("http://google.com")
+                internet = True
+                print("Internet connection is stable")
+            except IOError:
+                internet = False
+                print("Internet is down :(")
+            time.sleep(3)
+        self.stop()
+    def build(self):
+        self.theme_cls.theme_style = "Dark"
+        Clock.schedule_interval(self.upd, 5)
+        return Builder.load_string(KV)
+
+
+
+
 # Функция для получения координат остановвки   
 def get_coordinates(location):
     print("Getting coordinates in process")
     global latitude, longtitude
-    api_key = "5873c1b5-35c9-4048-9850-0d1e38ee9cd3"
-    #api_key = "65ec9a88621c6118463610tfqbc81f3"
+    api_key = os.environ.get("FLOYD_YANDEX_GEOCODER_API_KEY")
+    if not api_key:
+        raise RuntimeError("Для геокодирования задайте FLOYD_YANDEX_GEOCODER_API_KEY.")
 
     url_api = f"https://geocode-maps.yandex.ru/1.x/?apikey={api_key}&geocode={location}&format=json"
-    # https://geocode.maps.co/search?q={location}&api_key={api_key}
-    # https://geocode-maps.yandex.ru/1.x/?apikey={api_key}&geocode={location}&format=json
+
+
     
     try:
         response = requests.get(url_api, headers=headers).json()
@@ -111,9 +131,9 @@ def get_coordinates(location):
         longitude, latitude = map(float, coordinates.split())
         print(latitude,"\n",longitude)
         return latitude, longitude
-    except Exception as e:
-        # Обработка ошибки при запросе к API или при извлечении координат
-        print(f"Произошла ошибка: {e}")
+    except (requests.RequestException, KeyError, IndexError, ValueError, TypeError):
+        # Не журналируем URL запроса: он содержит ключ геокодера.
+        print("Не удалось получить координаты остановки.")
 
 # Функция для парсинга данных
 
@@ -144,7 +164,7 @@ def get_info():
             first_bus = bs.find("span", class_="masstransit-vehicle-snippet-view__main-text")
             bus_time = bs.find("span", class_="masstransit-prognoses-view__title-text")
             file.close()
-        buses, trollbuses, trams = [],[],[]  #Списки ТС  
+        buses, trollbuses, trams = [],[],[]  #Списки ТС
         for bus in bus_list:
             buses.append(bus.text + "\n")
         for bus in minibus_list:
@@ -262,19 +282,55 @@ def get_map(location):
 
 #Получение жеста номера автобуса
 
+
+
 def get_video(num):
     try:
         data = videoget.json()[2]['signs']
+        exit = "None"
         for i in range(len(data)):
             if data[i]['text']==str(num):
-                return data[i]['link']
-    except Exception as ex :return("Error -", ex)
+                exit = data[i]['link']
+        print(exit)
+        if exit != "None":
+            return exit
+        else:
+            list_of_nums = list(str(num))
+            print(list_of_nums)
+            print("boba")
+            return list_of_nums
+    except Exception as ex :
+        return("Error - ", e)
         
-    
+def download_video_except(num, bus):
+    if get_video is not None:
+        try:
+            nums = get_video(num)
+            print(nums)
+            for i in range(len(nums)):
+                response = requests.get(get_video(nums[i]))
+                print(response)
+                if response.status_code == 200:
+                    folder_path = f'temp_files\\videos'  # Название папки, куда сохранять видео
+                    if not os.path.exists(folder_path):
+                        os.makedirs(folder_path)
+                    file_path = os.path.join(folder_path, f'{util.change_name(nums[i])}.mp4')
+                    with open(file_path, 'wb') as file:
+                        file.write(response.content)
+                    print(f"Video saved as {file_path}")
+                else:
+                    print("Failed to download")
+            util.merge_bus_syms(nums)
+        except Exception as e:
+            return e
+    else:
+        print("unc val")
 def download_video(num, bus):
     if get_video is not None:
         try:
             response = requests.get(get_video(num))
+            print(num)
+            print(response)
             if response.status_code == 200:
                 folder_path = f'temp_files\\videos'  # Название папки, куда сохранять видео
                 if not os.path.exists(folder_path):
@@ -287,155 +343,174 @@ def download_video(num, bus):
             else:
                 print("Failed to download")
         except Exception as ex:
-            print("Error - ", ex)
-    else: return "uncorrect value"
+            print(ex)
+            download_video_except(num, bus)
+    else: print("uncorrect value")
 
 
 
+def soundfunc(bus):
+    print("English sound in action")
+    sound = SoundLoader.load(f"audio\\{bus}_eng.mp3")
+    sound.play()
 
+def soundfunc1(bus, bt):
+    sound = SoundLoader.load(f"audio\\{bus}_{bt}_eng.mp3")
+    sound.play()
 #Код GUI
 class Bus_NUmber(MDBoxLayout):
     def update_labels(self, *args):
         layout = self
-        global trollbuses,buses,trams,stop_name,first_bus, current_temperature_2m, current_relative_humidity_2m, current_weather, current_wind_speed_10m
-        print("Update in process")
-        #parse_bus(parse_url)
-        #get_weather()
-        Label_weather = layout.ids.weather
-        Label_weather.text = f"Температура - {int(current_temperature_2m)}С°    Погода - {current_weather}    Ветер - {int(current_wind_speed_10m)}км/ч    Влажность - {int(current_relative_humidity_2m)}г/м3"
-        spaces = len(Label_weather.text[14:20])*" "
-        lbl_icos = layout.ids.wico
-        lbl_icos = f"thermometer{spaces}partly_cloudy_day  air humidity_percentage"
-        get_info()
-        Label_Bus = layout.ids.list_label
-        Label_Bus.text = "\n\n\n\n\n\n\nСписок номеров машин общественного транспорта:\n"
-        all_elements = len(buses+trollbuses+trams)
-        if buses != []:
-           Label_Bus.text += "Автобус №"+"Автобус №".join(buses) # отображение списка автобусов на экран
-        if trollbuses != []:
-           Label_Bus.text += "Троллейбус №"+"Троллейбус №".join(trollbuses) # отображение списка троллейбусов на экран
-        if trams != []:
-            Label_Bus.text += "Трамвай №"+"Трамвай №".join(trams) # отображение списка трамваев на экран
-        Label_Bus.text += "\n"*(16-all_elements)
-        label_street=layout.ids.street_name 
-        label_street.text="Остановка общественного транспорта:\n" + stop_name# отображение названия остановки
-        firstbus = layout.ids.first_bus
-        
-        firstbus.text = f"\nТранспортное средство №{first_bus.text}   -   {bus_time.text}" # отображение ближайшего автобуса
-        if bus_time.text == "прибывает":
-            print("Sound func in process")
-            bus = util.change_name(first_bus.text)
-            gifka = f"graph\\{bus}.gif"
-            if os.path.exists(gifka) == True:
-                layout.ids.gif.source = gifka
-            else:
-                print(f"{int(first_bus.text)}      {bus}")
-                download_video(int(first_bus.text),bus)
-                util.merge(bus)
-                layout.ids.gif.source = gifka
+        try:
+            print("Internet check")
+            internet = False
             try:
-                if os.path.exists(f"audio\\{bus}.mp3") == False or os.path.exists(f"audio\\{bus}_eng.mp3") == False:
-                    tts = gTTS(f"Транспортное средство номер {first_bus.text} прибывает на остановку", lang = "ru")
-                    tts.save(f"audio\\{bus}.mp3")
-                    tts = gTTS(f"Vehicle number {first_bus.text} is arriving to the bus station", lang = "en")
-                    tts.save(f"audio\\{bus}_eng.mp3")
-                    sound = SoundLoader.load(f"audio\\{bus}.mp3")
-                    sound.play()
-                    time.sleep(5)
-                    sound = SoundLoader.load(f"audio\\{bus}_eng.mp3")
-                    sound.play()
-                else:
-                    sound = SoundLoader.load(f"audio\\{bus}.mp3")
-                    sound.play()
-                    time.sleep(5)
-                    sound = SoundLoader.load(f"audio\\{bus}_eng.mp3")
-                    sound.play()
-            except Exception as e:
-                print(e)
-        elif int(bus_time.text[0]) <= 5:
-            print("Sound func in process")
-            bus = util.change_name(first_bus.text)
-            bt = util.change_name(bus_time.text[0])
-            #gifka = f"graph\\{bus}.gif"
-            #if os.path.exists(gifka) == True:
-            #    layout.ids.gif.source = gifka
-            #else:
-            #    print(f"{int(first_bus.text)}      {bus}")
-            #    download_video(int(first_bus.text),bus)
-            #    util.merge(bus)
-            #    layout.ids.gif.source = gifka
-            try:
-                if os.path.exists(f"audio\\{bus}_{bt}.mp3") == False or os.path.exists(f"audio\\{bus}_{bt}_eng.mp3") == False:
-                    tts = gTTS(f"Транспортное средство номер {first_bus.text} прибывает на остановку через {bus_time.text}", lang = "ru")
-                    tts.save(f"audio\\{bus}_{bt}.mp3")
-                    tts = gTTS(f"Vehicle number {first_bus.text} is arriving to the bus station in {bus_time.text}", lang = "en")
-                    tts.save(f"audio\\{bus}_{bt}_eng.mp3")
-                    sound = SoundLoader.load(f"audio\\{bus}_{bt}.mp3")
-                    sound.play()
-                    time.sleep(5)
-                    sound = SoundLoader.load(f"audio\\{bus}_{bt}_eng.mp3")
-                    sound.play()
-                else:
-                    sound = SoundLoader.load(f"audio\\{bus}_{bt}.mp3")
-                    sound.play()
-                    time.sleep(5)
-                    sound = SoundLoader.load(f"audio\\{bus}_{bt}_eng.mp3")
-                    sound.play()
-            except Exception as e:
-                print(e)    
-        else:
-            layout.ids.gif.source = ""
+                urllib.request.urlopen("http://google.com")
+                internet = True
+                if internet:
+                    print("Internet connection is stable")
+                    global trollbuses,buses,trams,stop_name,first_bus, current_temperature_2m, current_relative_humidity_2m, current_weather, current_wind_speed_10m
+                    print("Update in process")
+                    #parse_bus(pu)
+                    get_weather()
+                    Label_weather = layout.ids.weather
+                    Label_weather.text = f"Температура - {int(current_temperature_2m)}С°    Погода - {current_weather}    Ветер - {int(current_wind_speed_10m)}км/ч    Влажность - {int(current_relative_humidity_2m)}г/м3"
+                    spaces = len(Label_weather.text[14:20])*" "
+                    lbl_icos = layout.ids.wico
+                    lbl_icos = f"thermometer{spaces}partly_cloudy_day  air humidity_percentage"
+                    get_info()
+                    Label_Bus = layout.ids.list_label
+                    Label_Bus.text = "\n\n\n\n\n\n\nСписок номеров машин общественного транспорта:\n"
+                    all_elements = len(buses+trollbuses+trams)
+                    if buses != []:
+                       Label_Bus.text += f"Автобус №"+f"Автобус №".join(buses) # отображение списка автобусов на экран
+                    if trollbuses != []:
+                       Label_Bus.text += "Троллейбус №"+"Троллейбус №".join(trollbuses) # отображение списка троллейбусов на экран
+                    if trams != []:
+                        Label_Bus.text += "Трамвай №"+"Трамвай №".join(trams) # отображение списка трамваев на экран
+                    Label_Bus.text += "\n"*(16-all_elements)
+                    label_street=layout.ids.street_name
+                    label_street.text="Остановка общественного транспорта:\n" + stop_name# отображение названия остановки
+                    firstbus = layout.ids.first_bus
 
-KV = '''
-MDScreen:
-  MDLabel:
-    font_size: 250
-    text:"wifi_off"
-    theme_font_name: "Custom"
-    font_name: "MaterialSymbols"
-    orientation: 'horizontal'
-    padding: (800,0,0,200)
-  MDLabel:
-    font_size: 50
-    text:"Нет подключения к сети"
-    orientation: 'horizontal'
-    padding: (650,50,0,0)
-          '''
-class Example(MDApp):
-      def build(self):
-          self.theme_cls.theme_style = "Dark"
-          return Builder.load_string(KV)
-    
+                    firstbus.text = f"\nТранспортное средство №{first_bus.text}   -   {bus_time.text}" # отображение ближайшего автобуса
+                    if bus_time.text == "прибывает":
+                        print("Sound func in process")
+                        bus = util.change_name(first_bus.text)
+                        gifka = f"graph\\{bus}.mp4" #ffpyplayer kivy-deps.gstreamer 0.3.3 UPDATE IN FIRST_RUN
+                        if os.path.exists(gifka) == True:
+                            layout.ids.gif.source = gifka
+                        else:
+                            print(f"{int(first_bus.text)}      {bus}")
+                            try:
+                                download_video(int(first_bus.text),bus)
+                                util.merge(bus)
+                                print("merged1")
+                            except Exception as e:
+                                print(e)
+
+                            layout.ids.gif.source = gifka
+                        try:
+                            if os.path.exists(f"audio\\{bus}.mp3") == False or os.path.exists(f"audio\\{bus}_eng.mp3") == False:
+                                tts = gTTS(f"Транспортное средство номер {first_bus.text} прибывает на остановку", lang="ru")
+                                tts.save(f"audio\\{bus}.mp3")
+                                tts = gTTS(f"Vehicle number {first_bus.text} is arriving to the bus station", lang="en")
+                                tts.save(f"audio\\{bus}_eng.mp3")
+                                eng = threading.Timer(7.0, soundfunc, args = [bus])
+                                eng.start()
+                                sound = SoundLoader.load(f"audio\\{bus}.mp3")
+                                sound.play()
+
+                            else:
+                                eng = threading.Timer(7.0, soundfunc, args = [bus] )
+                                eng.start()
+                                sound = SoundLoader.load(f"audio\\{bus}.mp3")
+                                sound.play()
+
+                        except Exception as e:
+                            print(e)
+                    elif int(bus_time.text[0]) <= 5:
+                        print("Sound func in process")
+                        bus = util.change_name(first_bus.text)
+                        bt = util.change_name(bus_time.text[0])
+                        gifka = f"graph\\{bus}.mp4"
+                        if os.path.exists(gifka) == True:
+                            layout.ids.gif.source = gifka
+                        else:
+                            print(f"{int(first_bus.text)}      {bus}")
+                            try:
+                                download_video(int(first_bus.text),bus)
+                                util.merge(bus)
+                                print("merged2")
+                            except Exception as e:
+                                print(e)
+                            layout.ids.gif.source = gifka
+                        try:
+                            if os.path.exists(f"audio\\{bus}_{bt}.mp3") == False or os.path.exists(f"audio\\{bus}_{bt}_eng.mp3") == False:
+                                tts = gTTS(f"Транспортное средство номер {first_bus.text} прибывает на остановку через {bus_time.text}", lang = "ru")
+                                tts.save(f"audio\\{bus}_{bt}.mp3")
+                                tts = gTTS(f"Vehicle number {first_bus.text} is arriving to the bus station in {bus_time.text}", lang = "en")
+                                tts.save(f"audio\\{bus}_{bt}_eng.mp3")
+                                eng = threading.Timer(7.0, soundfunc1, args = [bus, bt])
+                                eng.start()
+                                sound = SoundLoader.load(f"audio\\{bus}_{bt}.mp3")
+                                sound.play()
+                            else:
+                                eng = threading.Timer(7.0, soundfunc1, args = [bus, bt] )
+                                eng.start()
+                                sound = SoundLoader.load(f"audio\\{bus}_{bt}.mp3")
+                                sound.play()
+                        except Exception as e:
+                            print(e)
+                    else:
+                        layout.ids.gif.source = ""
+            except IOError:
+                internet = False
+                print("Internet is down :(")
+                layout.clear_widgets()
+                MyApp().stop()
+                print("Trying check another time...")
+                Example().run()
+                MyApp().run()
+        except Exception as e:
+            print(e)
 
 # В методе build() класса MyApp добавляем вызов Clock.schedule_interval() для обновления данных:    
 #  Основной класс программы
 class MyApp(MDApp):
     def build(self):
         layout = Bus_NUmber()
-        Clock.schedule_interval(layout.update_labels, 10)
+        layout.update_labels()
+        Clock.schedule_interval(layout.update_labels, 30)
         return layout
+
 if __name__=="__main__":
-    con_check = is_connected(REMOTE_SERVER)
-    if con_check == True:
-        #latitude, longitude = get_coordinates(street)
-        #parse_bus(parse_url)
-        #get_map(street)
-        #get_weather()
-        get_info()
-        MyApp().run()
-    '''else:
-        while True:
-          Example().run()
-          con_check = is_connected(REMOTE_SERVER)
-          print(con_check)
-          if con_check == True:
-            Example().stop()
-            break
-          time.sleep(5)
-        #latitude, longitude = get_coordinates(street)
-        #parse_bus(parse_url)
-        #get_map(street)
-        #get_weather()
-        get_info()
-        MyApp().run()
-'''
+    try:
+        print("First check")
+        internet = False
+        try:
+            urllib.request.urlopen("http://google.com")
+            internet = True
+        except IOError:
+            internet = False
+            print("Internet is down :(")
+        if internet:
+            print("Internet connection is stable")
+            get_coordinates(street)
+            #parse_bus(pu)
+            get_map(street)
+            get_weather()
+            get_info()
+            MyApp().run()
+        else:
+            print("Second check")
+            Example().run()
+            latitude, longitude = get_coordinates(street)
+            #parse_bus(pu)
+            get_map(street)
+            get_weather()
+            get_info()
+            MyApp().run()
+    except Exception as e:
+        print(e)
+
