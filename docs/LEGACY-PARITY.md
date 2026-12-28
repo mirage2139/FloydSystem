@@ -1,6 +1,6 @@
 # FloydNV: алгоритмы оригинала и FloydSystem Next
 
-Цель этой версии — не перерисовка старого интерфейса, а перенос поведения исторического прототипа в современный нативный экран. Исторические файлы (main.py, my.kv, util.py, get_location.py, update_data.py, generator.py и Arduino) сохранены отдельно от процесса Next. Старый main.py не запускается импортом: в нём остались устаревшие сетевые зависимости и экспериментальные вызовы.
+Цель этой версии — не перерисовка старого интерфейса, а перенос поведения исторического прототипа в современный нативный экран. Исторические файлы (main.py, my.kv, util.py, get_location.py, update_data.py, generator.py) сохранены в `archive/floydnv/` без изменений; Arduino — в `arduino/`. Архивный main.py не запускается импортом: в нём остались устаревшие сетевые зависимости и экспериментальные вызовы. Корневой `main.py` запускает Next.
 
 | Исторический алгоритм | Современная реализация |
 |---|---|
@@ -24,12 +24,12 @@
 
 ## Локальный запуск
 
-В PyCharm откройте проект, установите зависимости Next из `requirements-next.txt` и запустите `run.py`. По умолчанию это проверенная остановка Föli 4 (Турку), а не фальшивое петербургское табло.
+В PyCharm откройте проект, установите зависимости Next из `requirements-next.txt` и запустите `main.py`. По умолчанию это проверенная остановка Föli 4 (Турку), а не фальшивое петербургское табло.
 
 Для своей конкретной станции используйте однопунктный конфиг и явные параметры:
 
 ```sh
-python run.py --config station.json --state-dir .floyd-state --provider PROVIDER --stop-id STOP --timezone Europe/Moscow --voice ru-en --voice-eta --sign-components reviewed-components.json --windowed
+python main.py --config station.json --state-dir .floyd-state --provider PROVIDER --stop-id STOP --timezone Europe/Moscow --voice ru-en --voice-eta --sign-components reviewed-components.json --windowed
 ```
 
 PROVIDER/STOP и manifest — ваш действующий проверенный источник и локальные файлы. Автоматическая погода включается явной опцией `--weather-noncommercial` на некоммерческом стенде; допустимые координаты указываются в конфиге или аргументах. Для коммерческой установки используйте лицензированный внешний источник.

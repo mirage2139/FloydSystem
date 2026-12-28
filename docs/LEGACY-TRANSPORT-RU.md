@@ -1,6 +1,6 @@
 # Восстановление алгоритмов FloydNV для транспорта
 
-Источники: исторические `main.py` (функции `get_coordinates`, `parse_bus`, `get_info`, `get_map`, `update_labels`) и текущая реализация Next.
+Источники: исторический `archive/floydnv/main.py` (функции `get_coordinates`, `parse_bus`, `get_info`, `get_map`, `update_labels`) и текущая реализация Next.
 
 | Поведение старого прототипа | Реализация Next / ограничения |
 | --- | --- |
