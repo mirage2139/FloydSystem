@@ -6,7 +6,7 @@ import unittest
 from datetime import timezone
 from pathlib import Path
 from unittest.mock import patch
-from floyd_next.passenger_board import board_data, render_board, mode_label, append_route_catalog
+from floyd_next.passenger_board import board_data, render_board, mode_label, append_route_catalog, video_rect
 from floyd_next.passenger import SignPlayer, weather
 from floyd_next.state import update_state
 
@@ -85,7 +85,13 @@ class PassengerScreenTest(unittest.TestCase):
             self.assertEqual(normal.size,extent)
             changed=ImageChops.difference(normal,signed).getbbox()
             self.assertIsNotNone(changed)
-            self.assertGreater(changed[0] if not portrait else changed[1],900 if not portrait else 600)
+            x,y,r,b=video_rect(portrait,extent,d)
+            if not portrait:
+                self.assertLessEqual(changed[2],extent[0]//2)
+            reds=signed.crop((x,y,r,b)).getcolors((r-x)*(b-y))
+            self.assertIn((255,0,0),[rgb for _,rgb in reds])
+            # The exact frame bounds, not a hard-coded old right-side slot.
+            self.assertGreater(y,0)
     def test_player_absent(self):
         from types import SimpleNamespace
         p=SignPlayer()

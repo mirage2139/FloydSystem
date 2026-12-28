@@ -7,7 +7,7 @@ from functools import lru_cache
 from pathlib import Path
 from .state import CLOCK_SKEW, _timestamp
 
-BG, INK, SOFT, RULE, SIGNAL = "#101917", "#f7f8f1", "#bccbc5", "#3b4b46", "#ffe072"
+BG, INK, SOFT, RULE, SIGNAL = "#111419", "#f4f6f8", "#bec5cd", "#353b44", "#f3d28b"
 FONT_ROOT = Path("/usr/share/fonts/truetype/dejavu")
 MODE_LABELS = {
     "bus": "Автобус", "tram": "Трамвай", "trolleybus": "Троллейбус",
@@ -38,6 +38,9 @@ def _font(px, bold):
 def _label(draw, box, value, size, color=INK, bold=False, align="left", wrap=False):
     """Fit actual glyph bounds; keep the destination readable without adding ellipses prematurely."""
     x,y,r,b = box
+    if r-x<5 or b-y<12:
+        return
+    size=max(10,int(size))
     value = " ".join(str(value).split())
     if not value:
         return
@@ -192,110 +195,24 @@ def append_frequency_catalog(image,data,portrait=False):
     return out
 
 
-def _stop_sign(d,x,y):
-    """Mode-neutral stop pole; a stop can serve more than just buses."""
-    d.line((x+27,y+37,x+27,y+57),fill=SIGNAL,width=5)
-    d.line((x+12,y+57,x+42,y+57),fill=SIGNAL,width=4)
-    d.rounded_rectangle((x+5,y,x+49,y+39),radius=7,outline=SIGNAL,width=4)
-    d.line((x+14,y+13,x+40,y+13),fill=SIGNAL,width=4)
-    d.line((x+14,y+25,x+32,y+25),fill=SIGNAL,width=4)
+
+def video_rect(portrait, extent=None, data=None):
+    """The frame belongs to the left-hand sign bay (below routes on portrait)."""
+    from .passenger_layout import board_layout
+    return board_layout(data or {"rows":[]},portrait,extent).video
 
 
-def video_rect(portrait):
-    return (60,635,740,895) if portrait else (980,181,1372,603)
-
-
-def paste_frame(image, frame, portrait):
-    from PIL import ImageOps
-    x,y,r,b=video_rect(portrait)
-    scaled=ImageOps.contain(frame,(r-x,b-y))
-    image.paste(scaled,(x+(r-x-scaled.width)//2,y+(b-y-scaled.height)//2))
+def paste_frame(image, frame, portrait, data=None):
+    from .passenger_layout import paste_frame as paste, board_layout
+    paste(image,frame,board_layout(data or {"rows":[]},portrait,image.size))
 
 
 def render_board(data, *, portrait=False, clip_frame=None, caption="", temperature=None,
-                 snapshot=False, video_ready=False):
-    """Tk and the off-device PNG proof use identical pixels. Never draw pretend signs."""
-    from PIL import Image, ImageDraw
-    W,H=(800,1120) if portrait else (1440,810)
-    image=Image.new("RGB",(W,H),BG)
-    d=ImageDraw.Draw(image)
-    margin=36 if portrait else 44
-    d.rectangle((0,0,W,7),fill=SIGNAL)
-    _stop_sign(d,margin,38)
-    clock_box=(W-196,20,W-margin,111)
-    _label(d,clock_box,data["time"],50,SIGNAL,True,"right")
-    _label(d,(margin+75,23,W-222,56),"ОСТАНОВКА",21,SOFT,True)
-    _label(d,(margin+73,55,W-218,119),data["name"],46,INK,True)
-    if temperature is not None:
-        _label(d,(W-190,94,W-margin,120),temperature,18,SOFT,False,"right")
-    d.line((margin,140,W-margin,140),fill=RULE,width=2)
-    left=margin; end=W-margin if portrait else 909
-    freq_rows=data.get("frequency_rows",[])
-    interval_only=not data["rows"] and bool(freq_rows)
-    displayed=freq_rows if interval_only else data["rows"]
-    displayed_modes=data.get("frequency_modes",[]) if interval_only else data.get("modes",[])
-    schedule_only=bool(data["rows"]) and not any(row[4] for row in data["rows"])
-    heading=("Предварительное расписание" if data.get("preliminary") else
-             "Интервальное расписание" if interval_only else "Прибытия по расписанию" if schedule_only else "Ближайшие прибытия")
-    _label(d,(left,152,end-210,204),heading,32,INK,True)
-    _label(d,(end-180,156,end,202),"Интервал" if interval_only else "Время",21,SOFT,False,"right")
-    top=215; row_h=91 if portrait else 122
-    for i,row in enumerate(displayed[:4]):
-        y=top+i*row_h
-        route,dest,value,note,_=row
-        bw=113 if portrait else 136
-        d.rounded_rectangle((left,y+11,left+bw,y+row_h-15),radius=6,
-                            fill=SIGNAL if i==0 else "#23332c")
-        _label(d,(left+11,y+10,left+bw-11,y+row_h-12),route,54 if i==0 else 47,
-               BG if i==0 else INK,True)
-        kind = displayed_modes[i] if i < len(displayed_modes) else MODE_LABELS["unknown"]
-        if kind not in MODE_LABELS.values():
-            kind = MODE_LABELS["unknown"]
-        mode_bottom = y + (28 if portrait else 36)
-        _label(d,(left+bw+18,y+5,end-147,mode_bottom),kind,17 if portrait else 21,SOFT)
-        _label(d,(left+bw+18,mode_bottom,end-147,y+row_h-8),dest,32 if portrait else 37,INK,True,wrap=True)
-        _label(d,(end-137,y+4,end,y+row_h-33),value,50 if portrait else 62,
-               SIGNAL if i==0 else INK,True,"right")
-        _label(d,(end-143,y+row_h-39,end,y+row_h-10),note,18,SOFT,False,"right")
-        d.line((left,y+row_h,end,y+row_h),fill=RULE,width=2)
-    if not displayed:
-        title={"live":"Пока нет рейсов","stale":"Прогноз устарел","unavailable":"Нет данных о прибытии"}[data["status"]]
-        _label(d,(left,top+18,end,top+125),title,47,SIGNAL,True,wrap=True)
-        _label(d,(left,top+131,end,top+201),"Время прибытия появится после обновления.",26,SOFT,wrap=True)
-
-    # The right-hand/bottom bay is standard on the passenger screen, not an operator setting.
-    sx,sy,ex,ey=(margin,610,W-margin,1005) if portrait else (956,157,W-margin,713)
-    d.rectangle((sx,sy,ex,ey),fill="#1b2926")
-    d.rectangle((sx,sy,sx+8,ey),fill=SIGNAL)
-    rows = data["rows"]
-    if clip_frame is not None or video_ready:
-        if clip_frame is not None:
-            paste_frame(image,clip_frame,portrait)
-        _label(d,(sx+25,ey-105,ex-23,ey-12),caption,25,INK,wrap=True)
-    else:
-        _label(d,(sx+26,sy+23,ex-23,sy+65),"Объявление",30,INK,True)
-        d.line((sx+27,sy+84,ex-24,sy+84),fill=RULE,width=2)
-        if rows:
-            route,dest,val,note,live=rows[0]
-            modes=data.get("modes",[])
-            kind=modes[0] if modes else MODE_LABELS["unknown"]
-            prefix=kind if kind in MODE_LABELS.values() and kind!=MODE_LABELS["unknown"] else "Маршрут"
-            text=f"{prefix} {route}. {dest}."
-            when=(("Менее минуты" if val=="<1" else f"Через {val} мин") if live else f"По расписанию {val}")
-        elif interval_only:
-            text="Движение по интервалам."
-            when="Не время прибытия автобуса."
-        else:
-            text="Нет актуального объявления."
-            when=""
-        _label(d,(sx+25,sy+102,ex-23,ey-74),text,35,INK,True,wrap=True)
-        _label(d,(sx+25,ey-66,ex-23,ey-17),when,25,SOFT)
-    if data.get("preliminary"):
-        _label(d,(sx+25,sy+68,ex-23,sy+84),"Календарь не подтверждён",16,SIGNAL,True)
-    footer=H-62
-    d.line((margin,footer-12,W-margin,footer-12),fill=RULE,width=2)
-    brand="FLOYD SYSTEM"
-    _label(d,(margin,footer,W-185,footer+43),
-           ("Снимок табло  ·  " if snapshot else "")+data["credit"],16,SOFT,wrap=True)
-    _label(d,(W-180,footer,W-margin,footer+43),brand,16,SOFT,True,"right")
-    return image
+                 snapshot=False, video_ready=False, extent=None, station_map=None,
+                 weather_detail=None, raster=None):
+    """The active kiosk and the PNG snapshot share a single composition."""
+    from .passenger_layout import render
+    return render(data,portrait=portrait,extent=extent,clip_frame=clip_frame,
+                  caption=caption,temperature=temperature,snapshot=snapshot,
+                  video_ready=video_ready,station_map=station_map,
+                  weather_detail=weather_detail,raster=raster)

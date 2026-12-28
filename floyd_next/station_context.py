@@ -166,34 +166,40 @@ def read_weather_detail(path, provider, stop_id, now):
 def _draw_plot(draw, box, station):
     from .passenger_board import INK, SOFT, RULE, SIGNAL, BG, _font
     l, t, r, b = box
-    draw.rounded_rectangle(box, radius=8, fill="#192724", outline=RULE, width=2)
+    draw.rounded_rectangle(box, radius=8, fill="#191d24", outline=RULE, width=2)
     offsets = [(0.0, 0.0)] + [offset_metres(station.origin, p) for p in station.nearby]
     xs, ys = zip(*offsets)
     dx, dy = max(xs)-min(xs), max(ys)-min(ys)
-    pad, compass = 17, 26
+    # Marker and compass dimensions scale with the panel, not the legacy 1440 px raster.
+    unit=max(0.8,min(1.7,min(r-l,b-t)/150))
+    p=lambda n:max(1,round(n*unit))
+    pad, compass = p(17), p(26)
     scale = min((r-l-2*pad-compass)/max(1,dx), (b-t-2*pad)/max(1,dy))
     cx, cy = (l+r-compass)/2, (t+b)/2
     midx, midy = (min(xs)+max(xs))/2, (min(ys)+max(ys))/2
     positions = [(round(cx+(x-midx)*scale),round(cy-(y-midy)*scale)) for x,y in offsets]
-    draw.text((r-16,t+20),"С",font=_font(14,True),anchor="mm",fill=SOFT)
-    draw.polygon(((r-16,t+30),(r-21,t+43),(r-16,t+40),(r-11,t+43)),fill=SOFT)
+    draw.text((r-p(16),t+p(20)),"С",font=_font(p(14),True),anchor="mm",fill=SOFT)
+    draw.polygon(((r-p(16),t+p(30)),(r-p(21),t+p(43)),(r-p(16),t+p(40)),(r-p(11),t+p(43))),fill=SOFT)
     # Real metre scale, not a suggestion that a walkable path connects the stops.
     choices = (10, 25, 50, 100, 200, 500, 1000)
-    steps = [v for v in choices if 20 <= v*scale <= min(90,(r-l)*.21)]
+    steps = [v for v in choices if p(20) <= v*scale <= min(p(90),(r-l)*.21)]
     if steps:
         length = steps[-1]
-        x, y = l+12, b-10
+        x, y = l+p(12), b-p(10)
         end = x+round(length*scale)
-        if all(not (x-14 <= px <= end+20 and y-35 <= py <= y+12) for px,py in positions):
+        if all(not (x-p(14) <= px <= end+p(20) and y-p(35) <= py <= y+p(12)) for px,py in positions):
             draw.line((x,y,end,y), fill=SOFT, width=2)
             draw.line((x,y-4,x,y+1),fill=SOFT,width=2)
             draw.line((end,y-4,end,y+1),fill=SOFT,width=2)
-            draw.text((x,y-8),f"{length} м",font=_font(12,False),fill=SOFT,anchor="ls")
+            draw.text((x,y-p(8)),f"{length} м",font=_font(p(12),False),fill=SOFT,anchor="ls")
     # No connecting lines: distances are schematic, not roads, tracks or guidance.
+    separation=min((math.hypot(ax-bx,ay-by) for i,(ax,ay) in enumerate(positions)
+                    for bx,by in positions[i+1:]),default=p(34))
+    radius=max(p(8),min(p(13),int(separation*.42)))
     for i, (x,y) in reversed(list(enumerate(positions))):
         fill = SIGNAL if i==0 else INK
-        draw.ellipse((x-13,y-13,x+13,y+13),fill=fill,outline=BG,width=2)
-        draw.text((x,y), "●" if i==0 else str(i),font=_font(14,True),fill=BG,anchor="mm")
+        draw.ellipse((x-radius,y-radius,x+radius,y+radius),fill=fill,outline=BG,width=p(2))
+        draw.text((x,y), "●" if i==0 else str(i),font=_font(max(10,min(p(14),radius+2)),True),fill=BG,anchor="mm")
 
 
 def compose_context(image, station_map=None, detail=None, portrait=False):

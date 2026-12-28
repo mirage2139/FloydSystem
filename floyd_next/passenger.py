@@ -12,11 +12,12 @@ import threading
 import time
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from .passenger_board import board_data, paste_frame, render_board, append_route_catalog, append_frequency_catalog
+from .passenger_board import BG, board_data, render_board
+from .passenger_layout import viewport_extent, board_layout, paste_frame
 from .runner import state_path
 from .state import read_state
 from .passenger_voice import open_voice
-from .station_context import _load, compose_context, read_station_map, read_weather_detail
+from .station_context import _load, read_station_map, read_weather_detail
 
 
 class SignPlayer:
@@ -138,29 +139,39 @@ def _model(args, now, zone, voice=None, runtime_signs=None):
 def run(args):
     from PIL import Image
     zone=ZoneInfo(args.timezone) if args.timezone else None
-    from .station_raster import load_raster, append_raster
+    from .station_raster import load_raster
     raster=load_raster(args.station_raster,args.provider,args.stop_id) if args.station_raster else None
     if args.snapshot:
         data,clip,temp,station_map,detail=_model(args,int(time.time()),zone)
         # One still cannot demonstrate signing; render the board's real textual fallback.
-        im=render_board(data,temperature=temp,portrait=args.portrait,snapshot=True)
-        im=append_frequency_catalog(im,data,args.portrait)
-        im=append_route_catalog(im,data,args.portrait)
-        im=compose_context(im,station_map,detail,args.portrait)
-        im=append_raster(im,raster,args.portrait)
+        extent=tuple(args.snapshot_size) if args.snapshot_size else None
+        portrait=args.portrait or (extent is not None and extent[1]>extent[0])
+        render_extent=viewport_extent(*extent,portrait) if extent else None
+        im=render_board(data,temperature=temp,portrait=portrait,snapshot=True,extent=render_extent,
+                        station_map=station_map,weather_detail=detail,raster=raster)
+        if extent and im.size!=extent:
+            # Snapshots reproduce a regular monitor pixel-for-pixel after the
+            # same responsive render; unusual ratios keep proportional margins.
+            im.thumbnail(extent,Image.Resampling.LANCZOS)
+            if im.size!=extent:
+                scale=min(extent[0]/im.width,extent[1]/im.height)
+                im=im.resize((round(im.width*scale),round(im.height*scale)),Image.Resampling.LANCZOS)
+                result=Image.new("RGB",extent,BG)
+                result.paste(im,((extent[0]-im.width)//2,(extent[1]-im.height)//2))
+                im=result
         im.save(args.snapshot,format="PNG")
         return 0
     from PIL import ImageTk
     import tkinter as tk
     root=tk.Tk()
     root.title("FloydSystem · Табло остановки")
-    root.configure(bg="#101917")
+    root.configure(bg=BG)
     root.attributes("-fullscreen",not args.windowed)
     if args.windowed:
         root.geometry("1000x600")
     else:
         root.configure(cursor="none")
-    view=tk.Label(root,bg="#101917",borderwidth=0,highlightthickness=0)
+    view=tk.Label(root,bg=BG,borderwidth=0,highlightthickness=0)
     view.pack(fill="both",expand=True)
     player=SignPlayer()
     voice=open_voice(args)
@@ -184,21 +195,20 @@ def run(args):
             portrait=args.portrait or h>w
             data=viewstate["data"]
             clip=viewstate["clip"]
-            base_key=(data,viewstate["temp"],clip,frame is not None,portrait,viewstate["station_map"],viewstate["detail"])
+            extent=viewport_extent(w,h,portrait)
+            base_key=(data,viewstate["temp"],clip,frame is not None,portrait,extent,viewstate["station_map"],viewstate["detail"])
             if base_key!=viewstate.get("base_key"):
-                viewstate["base"]=render_board(data,portrait=portrait,video_ready=frame is not None,
-                                               caption=clip.caption if clip else "",temperature=viewstate["temp"])
-                viewstate["base"]=append_frequency_catalog(viewstate["base"],data,portrait)
-                viewstate["base"]=append_route_catalog(viewstate["base"],data,portrait)
-                viewstate["base"]=compose_context(viewstate["base"],viewstate["station_map"],viewstate["detail"],portrait)
-                viewstate["base"]=append_raster(viewstate["base"],raster,portrait)
+                viewstate["base"]=render_board(data,portrait=portrait,extent=extent,video_ready=frame is not None,
+                                               caption=clip.caption if clip else "",temperature=viewstate["temp"],
+                                               station_map=viewstate["station_map"],weather_detail=viewstate["detail"],raster=raster)
+                viewstate["layout"]=board_layout(data,portrait,extent)
                 viewstate["base_key"]=base_key
                 viewstate["last"]=None
             key=(id(frame),w,h)
             if key!=viewstate["last"]:
                 im=viewstate["base"].copy()
                 if frame is not None:
-                    paste_frame(im,frame,portrait)
+                    paste_frame(im,frame,viewstate["layout"])
                 im.thumbnail((w,h),Image.Resampling.LANCZOS)
                 if w>im.width and h>im.height:
                     scale=min(w/im.width,h/im.height)
@@ -245,7 +255,11 @@ def main(argv=None):
     cli.add_argument("--windowed",action="store_true")
     cli.add_argument("--portrait",action="store_true")
     cli.add_argument("--snapshot",type=Path,help="write a PNG instead of opening the window")
+    cli.add_argument("--snapshot-size",nargs=2,type=int,metavar=("WIDTH","HEIGHT"),help="optional exact PNG size")
     args=cli.parse_args(argv)
+    if args.snapshot_size and (not args.snapshot or not all(360<=v<=3840 for v in args.snapshot_size)
+                               or min(args.snapshot_size)/max(args.snapshot_size)<.4):
+        cli.error("--snapshot-size needs --snapshot and a supported screen aspect (360..3840 px)")
     if args.voice_eta and args.voice=="off":
         cli.error("--voice-eta requires an enabled voice")
     if args.sign_cache and not args.sign_components:

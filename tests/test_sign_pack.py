@@ -95,7 +95,9 @@ class SignPackTest(unittest.TestCase):
         self.assertFalse(json.loads(run.stdout)["approved_by_preview"])
         with Image.open(out) as im:
             self.assertEqual(im.size,(1440,810))
-            red,g,b = im.getpixel((1176,414))
+            from floyd_next.passenger_board import video_rect
+            x,y,r,h=video_rect(False,im.size)
+            red,g,b = im.getpixel(((x+r)//2,(y+h)//2))
             self.assertGreater(red,200)
             self.assertLess(max(g,b),40)
         self.assertFalse((self.root/PACK).exists())

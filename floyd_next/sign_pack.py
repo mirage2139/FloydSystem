@@ -137,7 +137,7 @@ def rehearse(root, route, still=None):
     """Private technician preview, never a live interpretation or implicit approval."""
     import time
     from .passenger import SignPlayer
-    from .passenger_board import paste_frame, render_board
+    from .passenger_board import BG, paste_frame, render_board
     from .passenger_sign import SignClip
     p = _media(Path(root).resolve(strict=True),route)
     if not shutil.which("ffmpeg"):
@@ -158,7 +158,7 @@ def rehearse(root, route, still=None):
         if frame is None:
             raise ValueError("Не удалось декодировать первый кадр")
         if still:
-            paste_frame(base, frame, False)
+            paste_frame(base, frame, False, data)
             with Path(still).open("xb") as f:
                 base.save(f, "PNG")
             return {"still":str(still), "live":False, "approved_by_preview":False}
@@ -167,7 +167,7 @@ def rehearse(root, route, still=None):
         window = tk.Tk()
         window.title("FloydSystem · Репетиция РЖЯ · Не в эфире")
         window.geometry("1100x630")
-        view = tk.Label(window,bg="#101917")
+        view = tk.Label(window,bg=BG)
         view.pack(fill="both",expand=True)
         def paint():
             im = base.copy()
@@ -175,7 +175,7 @@ def rehearse(root, route, still=None):
             if current is None:
                 window.destroy()
                 return
-            paste_frame(im,current,False)
+            paste_frame(im,current,False,data)
             im.thumbnail((max(1,view.winfo_width()),max(1,view.winfo_height())),
                          Image.Resampling.BILINEAR)
             view.photo = ImageTk.PhotoImage(im)
