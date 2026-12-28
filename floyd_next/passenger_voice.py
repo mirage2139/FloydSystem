@@ -37,7 +37,7 @@ def _live(state, stop, now, stale_after):
 
 
 def _key(source, stop, row):
-    return source, stop, row["trip_id"], row["route"], row["destination"], row["kind"]
+    return source, stop, row["trip_id"], row["route"], row["destination"], row.get("mode","unknown"), row["kind"]
 
 
 class Ledger:
@@ -50,7 +50,7 @@ class Ledger:
             raise
 
     def claim(self, key, language, now):
-        source, stop, trip, _, _, kind = key
+        source, stop, trip, *_, kind = key
         token = hashlib.sha256(json.dumps((source, stop, trip, language)).encode()).hexdigest()
         with self.db:
             self.db.execute("DELETE FROM spoken WHERE expires <= ?", (now,))

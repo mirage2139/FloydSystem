@@ -18,6 +18,18 @@ MAX_VIDEO_BYTES = 64 * 1024 * 1024
 MAX_WAV_BYTES = 32 * 1024 * 1024
 TIMEOUT = 10
 _LANGUAGE_VOICES = {"ru": "ru", "en": "en"}
+_MODE_NAMES = {
+    "ru": {"bus":"Автобус", "tram":"Трамвай", "trolleybus":"Троллейбус",
+           "metro":"Метро", "train":"Поезд", "ferry":"Паром"},
+    "en": {"bus":"Bus", "tram":"Tram", "trolleybus":"Trolleybus",
+           "metro":"Metro", "train":"Train", "ferry":"Ferry"},
+}
+
+
+def _mode_name(event, lang):
+    mode = event.get("mode")
+    fallback = "Маршрут" if lang == "ru" else "Route"
+    return _MODE_NAMES[lang].get(mode, fallback) if isinstance(mode, str) else fallback
 
 
 def _event_valid(event):
@@ -37,7 +49,7 @@ def format_announcement(event: dict, lang: str) -> str:
     route, destination = event["route"], event["destination"]
     arriving = event["kind"] == "arriving"
     if lang == "ru":
-        prefix = f"Маршрут {route}, направление: {destination}."
+        prefix = f"{_mode_name(event, lang)} {route}, направление: {destination}."
         if seconds is None:
             return f"{prefix} {'Ожидается прибытие.' if arriving else 'Приближается.'}"
         if arriving:
@@ -45,7 +57,7 @@ def format_announcement(event: dict, lang: str) -> str:
         minutes = (seconds + 59) // 60
         unit = "минуты" if 2 <= minutes <= 4 else "минут"
         return f"{prefix} Ожидается примерно через {minutes} {unit}."
-    prefix = f"Route {route} to {destination}."
+    prefix = f"{_mode_name(event, lang)} {route} to {destination}."
     if seconds is None:
         return f"{prefix} {'Arrival expected.' if arriving else 'Approaching.'}"
     if arriving:
@@ -86,8 +98,15 @@ def _valid_events(state, now, stale_after):
                 _phase(seconds) != event["kind"] or
                 _phase(event["arrival_at"] - state["checked_at"]) != event["kind"]):
             continue
-        yield {**{k: event[k] for k in ("trip_id", "route", "destination", "arrival_at", "kind")},
-               "remaining_seconds": seconds}
+        row_mode = row.get("mode", "unknown")
+        event_mode = event.get("mode", "unknown")
+        if row_mode != event_mode:
+            continue
+        result = {**{k: event[k] for k in ("trip_id", "route", "destination", "arrival_at", "kind")},
+                  "remaining_seconds": seconds}
+        if isinstance(row_mode, str) and row_mode in _MODE_NAMES["ru"]:
+            result["mode"] = row_mode
+        yield result
 
 
 def _wav_ok(path):

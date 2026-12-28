@@ -7,6 +7,8 @@ import json
 import re
 import time
 from pathlib import Path
+
+from .state import normalized_mode
 from urllib import error, request
 
 MAX_BYTES = 1_048_576
@@ -25,8 +27,8 @@ class _NoRedirect(request.HTTPRedirectHandler):
         raise ProviderError("Föli redirected the request; check the official endpoint")
 
 
-def _network_bytes(stop_id):
-    req = request.Request("https://data.foli.fi/siri/sm/" + stop_id, headers={
+def _official_bytes(path):
+    req = request.Request("https://data.foli.fi/" + path, headers={
         "Accept": "application/json", "Accept-Encoding": "identity", "User-Agent": "FloydSystem/1",
     })
     deadline = time.monotonic() + TIMEOUT
@@ -44,6 +46,55 @@ def _network_bytes(stop_id):
             raise ProviderError("Föli response exceeded time or size limit")
     except (error.URLError, OSError, http.client.HTTPException) as exc:
         raise ProviderError("Föli is unavailable") from exc
+
+
+# Resolve the official versioned route table without following untrusted redirects.
+# lineref is a public line label; use it only if all matching routes have the same type.
+_MODE_CACHE = (0.0, {})
+
+
+def _line_modes():
+    global _MODE_CACHE
+    now = time.monotonic()
+    if now < _MODE_CACHE[0]:
+        return _MODE_CACHE[1]
+    modes = {}
+    try:
+        version = _json(_official_bytes("gtfs")).get("latest")
+        if not isinstance(version, str) or not re.fullmatch(r"[a-zA-Z0-9._-]{1,96}", version) or version in (".", ".."):
+            raise ProviderError("Invalid Föli GTFS version")
+        raw = json.loads(_official_bytes("gtfs/v0/" + version + "/routes").decode("utf-8"))
+        if not isinstance(raw, list) or len(raw) > 20000:
+            raise ProviderError("Invalid Föli GTFS routes table")
+        from .operator_gtfs import MODES
+        for row in raw:
+            if not isinstance(row, dict):
+                raise ProviderError("Invalid Föli GTFS route")
+            line = row.get("route_short_name")
+            if not isinstance(line, str) or not line.strip():
+                continue
+            mode = MODES.get(str(row.get("route_type")), "unknown")
+            line = line.strip()
+            modes[line] = mode if modes.get(line, mode) == mode else "unknown"
+        _MODE_CACHE = (now + 3600, modes)
+    except (ValueError, KeyError, OSError, UnicodeError, RecursionError, http.client.HTTPException):
+        _MODE_CACHE = (now + 300, {})  # Missing metadata must not suppress valid ETAs.
+    return _MODE_CACHE[1]
+
+
+def _network_bytes(stop_id):
+    raw = _official_bytes("siri/sm/" + stop_id)
+    doc = _json(raw)
+    if doc.get("sys") == "SM" and doc.get("status") == "OK" and isinstance(doc.get("result"), list):
+        rows = [r for r in doc["result"] if isinstance(r, dict) and not r.get("vehiclemode")]
+        if rows:
+            modes = _line_modes()
+            for row in rows:
+                line = row.get("lineref")
+                if isinstance(line, str) and line.strip() in modes:
+                    row["vehiclemode"] = modes[line.strip()]
+            return json.dumps(doc, ensure_ascii=False, separators=(",", ":")).encode()
+    return raw
 
 
 def _text(value, label, limit=200):
@@ -145,7 +196,10 @@ def fetch_snapshot(config: dict, now: int) -> dict:
         route = _text(row.get("lineref"), "line", 64)
         dest = _text(row.get("destinationdisplay"), "destination")
         trip = _identity(row, route, dest)
-        item = {"trip_id": trip, "route": route, "destination": dest, "arrival_at": arrival,
+        # Only an explicit vehicle classification is evidence. Missing is not bus.
+        tag = row.get("vehiclemode")
+        mode = normalized_mode(tag.lower() if isinstance(tag, str) else None)
+        item = {"mode": mode, "trip_id": trip, "route": route, "destination": dest, "arrival_at": arrival,
                 "scheduled_at": planned, "realtime": live}
         if trip in visits and item != visits[trip]:
             raise ProviderError("Conflicting records for the same stop visit")

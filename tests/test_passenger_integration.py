@@ -47,6 +47,22 @@ class TestKioskIntegration(unittest.TestCase):
             args.provider="other"
             self.assertIsNone(passenger._model(args,NOW,timezone.utc)[3])
 
+    def test_automatic_weather_cache_is_used_without_network_in_gui(self):
+        from floyd_next.weather_auto import weather_path
+        with tempfile.TemporaryDirectory() as d:
+            args,_=fixture(Path(d))
+            path=weather_path(args.state_dir,args.provider,args.stop_id)
+            path.parent.mkdir(parents=True)
+            blob={"stop_id":"sample","observed_at":NOW,"temperature_c":0.7,
+                  "schema":"floyd-station-weather/1","provider":"foli",
+                  "source":"Open-Meteo · модель · CC BY 4.0","relative_humidity_pct":88}
+            path.write_text(json.dumps(blob))
+            with patch("urllib.request.urlopen",side_effect=AssertionError("network in GUI")):
+                model=passenger._model(args,NOW,timezone.utc)
+                self.assertEqual(model[2],"+1 °C")
+                self.assertIsNotNone(model[4])
+                self.assertIsNone(passenger._model(args,NOW+3601,timezone.utc)[4])
+
     def test_invalid_new_weather_cannot_fallback_as_legacy(self):
         with tempfile.TemporaryDirectory() as d:
             args,_=fixture(Path(d))

@@ -117,8 +117,10 @@ def _model(args, now, zone, voice=None):
     if args.sign_manifest is not None and data["status"]=="live":
         from .passenger_sign import select_sign
         clip=select_sign(state,now,args.sign_manifest,lang="ru",stale_after=args.stale_after)
-    detail=read_weather_detail(args.weather,args.provider,args.stop_id,now)
-    temp=detail.temperature if detail else weather(args.weather,args.stop_id,now,args.provider)
+    from .weather_auto import weather_path
+    weather_file = args.weather if args.weather is not None else weather_path(args.state_dir,args.provider,args.stop_id)
+    detail=read_weather_detail(weather_file,args.provider,args.stop_id,now)
+    temp=detail.temperature if detail else weather(weather_file,args.stop_id,now,args.provider)
     station_map=read_station_map(_map_path(args),args.provider,args.stop_id)
     return data,clip,temp,station_map,detail
 

@@ -9,6 +9,13 @@ import tempfile
 from pathlib import Path
 
 
+MODES = ("bus", "tram", "trolleybus", "metro", "train", "ferry", "unknown")
+
+
+def normalized_mode(value):
+    return value if isinstance(value, str) and value in MODES else "unknown"
+
+
 MAX_ARRIVALS = 512
 MAX_HISTORY = 2048
 CLOCK_SKEW = 15          # Allow small differences between provider and board clocks.
@@ -56,7 +63,8 @@ def _snapshot(data, stop_id, now):
             return None
         seen.add(trip)
         arrivals.append({"trip_id": trip, "route": route, "destination": dest,
-                         "arrival_at": eta, "scheduled_at": scheduled, "realtime": live_eta})
+                         "arrival_at": eta, "scheduled_at": scheduled, "realtime": live_eta,
+                         "mode": normalized_mode(row.get("mode"))})
     arrivals.sort(key=lambda r: (r["arrival_at"], r["trip_id"]))
     source, attribution = (data.get(k, "") for k in ("source", "attribution"))
     if not all(s == "" or _text(s, 512) for s in (source, attribution)):
@@ -97,7 +105,7 @@ def _new_announcements(rows, history, now):
         elif level == 0 or len(history) >= MAX_HISTORY:
             continue
         history[trip] = {"level": level, "last_seen": now}
-        announcements.append({**{k: row[k] for k in ("trip_id", "route", "destination", "arrival_at")},
+        announcements.append({**{k: row[k] for k in ("trip_id", "route", "destination", "arrival_at", "mode")},
                               "kind": phase})
     return announcements
 

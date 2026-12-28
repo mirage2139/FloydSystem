@@ -274,5 +274,24 @@ class AccessibilityTests(unittest.TestCase):
         self.assertEqual(list(self.out.iterdir()), [])
 
 
+class TransportModeAnnouncementTests(unittest.TestCase):
+    def test_mode_is_explicit_and_never_guessed(self):
+        for mode, ru, en in (("tram","Трамвай","Tram"),("trolleybus","Троллейбус","Trolleybus"),
+                             ("bus","Автобус","Bus"),("unknown","Маршрут","Route"),
+                             ("invalid","Маршрут","Route")):
+            item={**event(),"mode":mode}
+            self.assertTrue(format_announcement(item,"ru").startswith(ru+" "))
+            self.assertTrue(format_announcement(item,"en").startswith(en+" "))
+
+    def test_mode_in_export_matches_the_confirmed_row(self):
+        from floyd_next.accessibility import _valid_events
+        snapshot=state()
+        snapshot["arrivals"][0]["mode"]="tram"
+        snapshot["announcements"][0]["mode"]="bus"
+        self.assertEqual(list(_valid_events(snapshot,NOW,120)),[])
+        snapshot["announcements"][0]["mode"]="tram"
+        self.assertEqual(list(_valid_events(snapshot,NOW,120))[0]["mode"],"tram")
+
+
 if __name__ == "__main__":
     unittest.main()

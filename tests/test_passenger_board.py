@@ -6,7 +6,7 @@ import unittest
 from datetime import timezone
 from pathlib import Path
 from unittest.mock import patch
-from floyd_next.passenger_board import board_data, render_board
+from floyd_next.passenger_board import board_data, render_board, mode_label
 from floyd_next.passenger import SignPlayer, weather
 from floyd_next.state import update_state
 
@@ -29,6 +29,20 @@ class PassengerScreenTest(unittest.TestCase):
         self.assertEqual(d["rows"][0],("17","Тестовый парк","<1","мин",True))
         self.assertEqual(d["rows"][1][3:5],("по расписанию",False))
         self.assertIn(":",d["rows"][1][2])
+    def test_modes_are_labelled_and_aligned_without_guessing_from_route(self):
+        state=sample()
+        state["arrivals"][0]["mode"]="tram"
+        state["arrivals"][1]["mode"]="trolleybus"
+        self.assertEqual(view(state)["modes"], ["Трамвай", "Троллейбус"])
+        # Expired first arrival must not leave the wrong type on the second row.
+        self.assertEqual(view(state,NOW+60)["modes"], ["Троллейбус"])
+        state["arrivals"][1]["mode"]="something-unverified"
+        self.assertEqual(view(state,NOW+60)["modes"], ["Вид транспорта не указан"])
+        self.assertEqual(mode_label("bus"),"Автобус")
+        self.assertEqual(mode_label("metro"),"Метро")
+        self.assertEqual(mode_label("train"),"Поезд")
+        self.assertEqual(mode_label("ferry"),"Паром")
+        self.assertEqual(view(state,NOW+121)["modes"],[])
     def test_no_stale_countdowns(self):
         for state,now in [(sample(),NOW+121),(dict(sample(), status="stale"),NOW),
                           (dict(sample(), observed_at=NOW+16),NOW)]:
